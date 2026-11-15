@@ -1,0 +1,12 @@
+{
+  "name": "fortune-note-tools",
+  "private": true,
+  "type": "module",
+  "description": "Offline tools for the Fortune Note map: heightmap conversion and texture baking.",
+  "scripts": {
+    "bake": "node bake-map.mjs"
+  },
+  "dependencies": {
+    "sharp": "^0.34.0"
+  }
+}

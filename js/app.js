@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createMapControls } from './map-controls.js?v=20261114c'; // bump ?v= with index.html so phones drop cached files
+import { createMapControls } from './map-controls.js?v=20261115b'; // bump ?v= with index.html so phones drop cached files
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
 const LAYER_TYPES = [
@@ -22,7 +22,7 @@ const mobileQuery = window.matchMedia('(max-width: 720px)');
 
 // camera: distance range and tilt (angle from straight down) at each end of it;
 // the far end is fitted to the viewport so narrow screens can see all continents
-const MIN_DIST = 1.2;
+const MIN_DIST = 1.7; // about one texel of the detailed tiles per screen pixel
 let maxDist = 15;
 const TILT_FAR = 0.3;
 const TILT_NEAR = 1.0;
@@ -89,24 +89,18 @@ function heightAt(wx, wz) {
 // ---------- scene ----------
 
 async function loadMapImage() {
-  // the SVG is rasterized in the browser instead of shipping baked PNGs, so it stays the single source
+  // the SVG says where the land is; the picture itself is baked from it by tools/bake-map.mjs
   const img = new Image();
   img.src = MAP_CONFIG.src;
   await img.decode();
   return img;
 }
 
-function drawMap(img, size, filter = 'none', background = null) {
+function drawMap(img, size) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (background) {
-    ctx.fillStyle = background;
-    ctx.fillRect(0, 0, size, size);
-  }
-  ctx.filter = filter;
-  ctx.drawImage(img, 0, 0, size, size);
+  canvas.getContext('2d').drawImage(img, 0, 0, size, size);
   return canvas;
 }
 
@@ -171,23 +165,37 @@ async function loadHeightmap(img) {
 }
 
 
-function loadTextures(img) {
-  const toTexture = (canvas) => {
-    const texture = new THREE.CanvasTexture(canvas);
-    // the shader works on raw sRGB values
-    texture.colorSpace = THREE.NoColorSpace;
-    texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    return texture;
-  };
-  const size = Math.min(4096, renderer.capabilities.maxTextureSize);
-  return {
-    // only the regional colour of the painted map is kept, the relief comes from the mesh;
-    // land the SVG doesn't cover gets a neutral lowland colour
-    biome: toTexture(drawMap(img, 1024, 'blur(12px)', '#8a8b5c')),
-    detail: toTexture(drawMap(img, size)),
-    // land silhouette spread outwards: its alpha tells how close the sea is to a coast
-    coast: toTexture(drawMap(img, 512, 'blur(14px)')),
-  };
+// The map is painted offline (tools/bake-map.mjs): one overview picture of the whole world and a
+// grid of detailed tiles. The relief is split into the same grid of chunks; every chunk shows
+// the overview and cross-fades to its own tile once the camera is close enough to need it.
+const CHUNK_SEGMENTS = 128;
+const TILE_SHOW_DIST = 4.5; // camera distance under which the detailed tiles come in
+const TILE_FADE_TIME = 0.4;
+const HAZE_COLOR = '#5d7389';
+
+const chunks = []; // { cx, cz, half, url, uniforms, texture, loading, mix }
+// uniforms every chunk shares, so one write reaches them all
+const shared = {
+  uOverview: { value: null },
+  uHazeColor: { value: new THREE.Color(HAZE_COLOR) },
+  uHazeNear: { value: 10 },
+  uHazeFar: { value: 30 },
+};
+let clouds = null;
+
+function paintedTexture(texture) {
+  // rows of the picture run north to south like the heightmap, and the shaders work on raw sRGB
+  texture.flipY = false;
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return texture;
+}
+
+async function loadTiles() {
+  const manifest = await fetch(`${MAP_CONFIG.tiles}manifest.json`, { cache: 'no-cache' }).then((r) => r.json());
+  const url = (name) => `${MAP_CONFIG.tiles}${name}?v=${manifest.version}`;
+  const overview = paintedTexture(await new THREE.TextureLoader().loadAsync(url(manifest.overview)));
+  return { grid: manifest.grid, overview, tileUrl: (row, column) => url(`z2_${row}_${column}.webp`), tiles: manifest.tiles };
 }
 
 // radial alpha fade, so the square edges of the map dissolve into the page background;
@@ -207,35 +215,63 @@ function radialFade() {
 
 const TERRAIN_VERTEX = /* glsl */ `
   #include <fog_pars_vertex>
+  attribute vec2 tileUv;
   varying vec3 vPos;
-  varying vec3 vNormal;
   varying vec2 vUv;
+  varying vec2 vTileUv;
   void main() {
     vPos = position;
-    vNormal = normal;
     vUv = uv;
+    vTileUv = tileUv;
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
   }
 `;
 
-// Stylized painted-map look: colour comes from height, slope and the blurred SVG (regional
-// tint), lit with exaggerated relief. The palette is graded to the brandbook: muted, cool land,
-// a sea that runs from bg-1 at the coast into the dark page, ink for snow, foam and highlights.
-// Works in sRGB throughout.
+// The light, the shadows and the sea are all in the painted picture; the shader only adds the
+// air: a pale haze over whatever lies beyond the point the camera looks at.
 const TERRAIN_FRAGMENT = /* glsl */ `
   #include <fog_pars_fragment>
-  uniform sampler2D uBiome;
-  uniform sampler2D uDetail;
-  uniform sampler2D uCoast;
-  uniform float uSea;
-  uniform float uPeak;
-  uniform float uRelief;
-  uniform vec3 uSun;
+  uniform sampler2D uOverview;
+  uniform sampler2D uTile;
+  uniform float uTileMix;
+  uniform vec3 uHazeColor;
+  uniform float uHazeNear;
+  uniform float uHazeFar;
   varying vec3 vPos;
-  varying vec3 vNormal;
   varying vec2 vUv;
+  varying vec2 vTileUv;
+
+  void main() {
+    vec3 col = texture2D(uOverview, vUv).rgb;
+    if (uTileMix > 0.0) col = mix(col, texture2D(uTile, vTileUv).rgb, uTileMix);
+
+    float haze = smoothstep(uHazeNear, uHazeFar, distance(cameraPosition, vPos));
+    col = mix(col, uHazeColor, haze * 0.55);
+
+    float fade = 1.0 - smoothstep(0.42, 0.5, length(vUv - 0.5));
+    gl_FragColor = vec4(col, fade);
+    #include <fog_fragment>
+  }
+`;
+
+const CLOUD_VERTEX = /* glsl */ `
+  varying vec2 vUv;
+  varying vec2 vWorld;
+  void main() {
+    vUv = uv;
+    vWorld = position.xz;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+// thin drifting cloud, drawn above the peaks so it slides over the land as the camera moves
+const CLOUD_FRAGMENT = /* glsl */ `
+  uniform float uTime;
+  uniform float uAmount;
+  varying vec2 vUv;
+  varying vec2 vWorld;
 
   float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float noise(vec2 p) {
@@ -256,123 +292,85 @@ const TERRAIN_FRAGMENT = /* glsl */ `
     return v;
   }
 
-  const vec3 FOREST = vec3(0.16, 0.24, 0.21);
-  const vec3 SAND = vec3(0.60, 0.62, 0.58);
-  const vec3 ROCK = vec3(0.40, 0.43, 0.46);
-  const vec3 ROCK_DARK = vec3(0.16, 0.16, 0.19);
-  const vec3 SNOW = vec3(0.83, 0.93, 0.93); // ink
-  const vec3 SHALLOW = vec3(0.21, 0.32, 0.38);
-  const vec3 MID = vec3(0.11, 0.16, 0.22); // towards bg-1
-  const vec3 DEEP = vec3(0.07, 0.06, 0.08); // towards bg-2
-  const vec3 LAKE = vec3(0.17, 0.28, 0.35);
-  const vec3 LAND_TINT = vec3(0.86, 0.95, 0.97); // cools the painted colours
-  const float LAND_SATURATION = 0.5;
-
   void main() {
-    vec2 p = vPos.xz;
-    float h = vPos.y;
-    vec3 n0 = normalize(vNormal);
-    float slope = length(n0.xz) / max(n0.y, 0.05);
-
-    // brush-scale wobble of the shading normal, stronger on rock
-    float e = 0.01;
-    float b0 = fbm(p * 9.0);
-    vec2 brush = vec2(fbm((p + vec2(e, 0.0)) * 9.0) - b0, fbm((p + vec2(0.0, e)) * 9.0) - b0) / e;
-    float rock = smoothstep(0.35, 0.9, slope + (b0 - 0.5) * 0.4);
-    vec3 n = normalize(vec3(n0.x * uRelief, n0.y, n0.z * uRelief) + vec3(brush.x, 0.0, brush.y) * (0.015 + 0.05 * rock));
-
-    float diff = dot(n, uSun);
-    vec3 light = mix(vec3(0.30, 0.36, 0.50), vec3(1.04, 1.04, 1.00), smoothstep(-0.15, 0.85, diff));
-
-    float above = h - uSea;
-    vec3 col;
-    if (above < 0.0) {
-      // the sea floor is nearly flat, so depth is read from the distance to the coast instead
-      float depth = -above;
-      float nearCoast = texture2D(uCoast, vUv).a + (fbm(p * 3.0) - 0.5) * 0.15;
-      col = mix(DEEP, MID, smoothstep(0.0, 0.35, nearCoast));
-      col = mix(col, SHALLOW, 0.75 * smoothstep(0.4, 0.85, nearCoast) * smoothstep(0.03, 0.0, depth));
-      col *= mix(vec3(0.75, 0.8, 0.9), vec3(1.05), smoothstep(-0.2, 0.9, diff));
-      // surf along the coast
-      float foam = smoothstep(0.006, 0.0, depth) * smoothstep(0.35, 0.65, fbm(p * 40.0));
-      col = mix(col, vec3(0.71, 0.78, 0.80), foam * 0.5);
-    } else {
-      vec3 biome = texture2D(uBiome, vUv).rgb;
-      // mute the painted tint and cool it, so regions still differ but sit in the palette
-      float grey = dot(biome, vec3(0.333));
-      vec3 base = mix(vec3(grey), biome, LAND_SATURATION) * LAND_TINT * 0.85;
-      float variation = fbm(p * 14.0);
-      base *= 0.82 + 0.36 * variation;
-      // forest patches where the land is green
-      float green = smoothstep(0.0, 0.06, biome.g - max(biome.r, biome.b) * 0.92);
-      float forest = smoothstep(0.5, 0.62, fbm(p * 5.0 + 3.7)) * green * (1.0 - rock);
-      base = mix(base, FOREST * (0.85 + 0.3 * variation), forest * 0.75);
-
-      float beach = 1.0 - smoothstep(0.002, 0.008, above + (variation - 0.5) * 0.006);
-      base = mix(base, SAND, beach * (1.0 - rock) * 0.8);
-
-      float strata = fbm(p * 7.0 + h * 25.0);
-      vec3 rockCol = mix(ROCK_DARK, ROCK, smoothstep(0.25, 0.75, strata));
-      col = mix(base, rockCol, rock);
-
-      float snow = smoothstep(uPeak * 0.4, uPeak * 0.6, h + (b0 - 0.5) * uPeak * 0.3) * (1.0 - rock * 0.5);
-      col = mix(col, SNOW, snow);
-
-      // lakes and rivers painted in the SVG
-      vec4 detail = texture2D(uDetail, vUv);
-      float lake = smoothstep(0.05, 0.14, detail.b - max(detail.r, detail.g)) * detail.a;
-      col = mix(col, LAKE * (0.9 + 0.2 * variation), lake);
-
-      col *= light;
-      // ridges catch a little extra light
-      col += vec3(0.83, 0.93, 0.93) * pow(max(diff, 0.0), 6.0) * 0.12 * smoothstep(0.2, 0.6, slope);
-    }
-
-    float fade = 1.0 - smoothstep(0.42, 0.5, length(vUv - 0.5));
-    gl_FragColor = vec4(col, fade);
-    #include <fog_fragment>
+    vec2 p = vWorld * 0.5 + uTime * vec2(0.012, 0.004);
+    float broad = fbm(p);
+    float wisps = fbm(p * 2.6 + broad * 1.5 - uTime * 0.008);
+    float cover = smoothstep(0.5, 0.8, broad * 0.65 + wisps * 0.35);
+    float fade = 1.0 - smoothstep(0.38, 0.5, length(vUv - 0.5));
+    gl_FragColor = vec4(vec3(0.78, 0.85, 0.90), cover * uAmount * fade);
   }
 `;
 
-function terrainMaterial(textures) {
-  const material = new THREE.ShaderMaterial({
-    vertexShader: TERRAIN_VERTEX,
-    fragmentShader: TERRAIN_FRAGMENT,
-    transparent: true,
-    fog: true,
-    uniforms: THREE.UniformsUtils.merge([
-      THREE.UniformsLib.fog,
-      {
-        uBiome: { value: null },
-        uDetail: { value: null },
-        uCoast: { value: null },
-        uSea: { value: MAP_CONFIG.seaLevel * MAP_CONFIG.heightScale },
-        uPeak: { value: heightmap.heights.reduce((a, b) => Math.max(a, b)) },
-        uRelief: { value: 3.0 },
-        uSun: { value: new THREE.Vector3(-0.55, 0.7, -0.45).normalize() },
-      },
-    ]),
-  });
-  // set after the merge, which would clone the textures
-  material.uniforms.uBiome.value = textures.biome;
-  material.uniforms.uDetail.value = textures.detail;
-  material.uniforms.uCoast.value = textures.coast;
-  return material;
-}
+function buildTerrain({ grid, overview, tileUrl, tiles }) {
+  const { worldSize } = heightmap;
+  shared.uOverview.value = overview;
+  const n = CHUNK_SEGMENTS + 1;
+  const size = worldSize / grid;
 
-function buildTerrain(textures) {
-  const { size, worldSize } = heightmap;
-  // PlaneGeometry rows run from z = -ws/2 after the rotation, matching the heightmap row order
-  const geometry = new THREE.PlaneGeometry(worldSize, worldSize, size - 1, size - 1);
-  geometry.rotateX(-Math.PI / 2);
-  const pos = geometry.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    pos.setY(i, rawHeight(i % size, Math.floor(i / size)));
+  // every chunk has the same triangles and the same tile coordinates
+  const index = [];
+  for (let z = 0; z < CHUNK_SEGMENTS; z++) {
+    for (let x = 0; x < CHUNK_SEGMENTS; x++) {
+      const a = z * n + x;
+      index.push(a, a + n, a + 1, a + 1, a + n, a + n + 1);
+    }
   }
-  geometry.computeVertexNormals();
+  const indexAttribute = new THREE.BufferAttribute(new Uint16Array(index), 1);
+  const tileUv = new Float32Array(n * n * 2);
+  for (let i = 0; i < n * n; i++) {
+    // half a texel in from the edge, so neighbouring tiles meet without a seam
+    tileUv[i * 2] = (((i % n) / CHUNK_SEGMENTS) * 1023 + 0.5) / 1024;
+    tileUv[i * 2 + 1] = ((Math.floor(i / n) / CHUNK_SEGMENTS) * 1023 + 0.5) / 1024;
+  }
+  const tileUvAttribute = new THREE.BufferAttribute(tileUv, 2);
+  const detailed = new Set(tiles.map(([row, column]) => row * grid + column));
 
-  const terrain = new THREE.Mesh(geometry, terrainMaterial(textures));
-  scene.add(terrain);
+  for (let row = 0; row < grid; row++) {
+    for (let column = 0; column < grid; column++) {
+      const position = new Float32Array(n * n * 3);
+      const uv = new Float32Array(n * n * 2);
+      for (let i = 0; i < n * n; i++) {
+        const fx = (column + (i % n) / CHUNK_SEGMENTS) / grid;
+        const fz = (row + Math.floor(i / n) / CHUNK_SEGMENTS) / grid;
+        const wx = (fx - 0.5) * worldSize;
+        const wz = (fz - 0.5) * worldSize;
+        position.set([wx, heightAt(wx, wz), wz], i * 3);
+        uv.set([fx, fz], i * 2);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setIndex(indexAttribute);
+      geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+      geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geometry.setAttribute('tileUv', tileUvAttribute);
+      geometry.computeBoundingSphere();
+
+      const uniforms = {
+        ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+        ...shared,
+        uTile: { value: null },
+        uTileMix: { value: 0 },
+      };
+      const material = new THREE.ShaderMaterial({
+        vertexShader: TERRAIN_VERTEX,
+        fragmentShader: TERRAIN_FRAGMENT,
+        uniforms,
+        transparent: true,
+        fog: true,
+      });
+      scene.add(new THREE.Mesh(geometry, material));
+      chunks.push({
+        cx: (column + 0.5) * size - worldSize / 2,
+        cz: (row + 0.5) * size - worldSize / 2,
+        half: size / 2,
+        url: detailed.has(row * grid + column) ? tileUrl(row, column) : null,
+        uniforms,
+        texture: null,
+        loading: false,
+        mix: 0,
+      });
+    }
+  }
 
   const water = new THREE.Mesh(
     new THREE.PlaneGeometry(worldSize, worldSize).rotateX(-Math.PI / 2),
@@ -380,7 +378,7 @@ function buildTerrain(textures) {
       color: WATER_COLOR,
       alphaMap: radialFade(),
       transparent: true,
-      // the terrain shader paints the shallows and the deep sea, the water only adds sheen
+      // the sea is painted into the map, the water only adds sheen
       opacity: 0.2,
       roughness: 0.4,
       metalness: 0.15,
@@ -390,6 +388,75 @@ function buildTerrain(textures) {
   water.position.y = MAP_CONFIG.seaLevel * MAP_CONFIG.heightScale + 0.001;
   water.renderOrder = 1;
   scene.add(water);
+
+  clouds = new THREE.Mesh(
+    new THREE.PlaneGeometry(worldSize * 1.2, worldSize * 1.2).rotateX(-Math.PI / 2),
+    new THREE.ShaderMaterial({
+      vertexShader: CLOUD_VERTEX,
+      fragmentShader: CLOUD_FRAGMENT,
+      uniforms: { uTime: { value: 0 }, uAmount: { value: 0 } },
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  clouds.position.y = 0.8;
+  clouds.renderOrder = 2;
+  scene.add(clouds);
+}
+
+function loadTile(chunk) {
+  chunk.loading = true;
+  const texture = new THREE.TextureLoader().load(
+    chunk.url,
+    () => {
+      chunk.loading = false;
+      chunk.texture = texture;
+      chunk.uniforms.uTile.value = texture;
+    },
+    undefined,
+    () => { chunk.loading = false; chunk.url = null; }, // a missing tile just stays on the overview
+  );
+  paintedTexture(texture);
+}
+
+// brings in the tiles around the point the camera looks at and lets go of the ones left behind
+function updateTiles(dt) {
+  const dist = cameraDistance();
+  const { target } = controls.view;
+  const close = dist < TILE_SHOW_DIST;
+  const reach = dist * 0.7 + 0.5;
+  for (const chunk of chunks) {
+    if (!chunk.url) continue;
+    const away = Math.hypot(
+      Math.max(Math.abs(target.x - chunk.cx) - chunk.half, 0),
+      Math.max(Math.abs(target.z - chunk.cz) - chunk.half, 0),
+    );
+    if (close && away < reach && !chunk.texture && !chunk.loading) loadTile(chunk);
+    if (!chunk.texture) continue;
+    const goal = close ? 1 : 0;
+    chunk.mix = THREE.MathUtils.clamp(chunk.mix + (goal > chunk.mix ? 1 : -1) * (dt / TILE_FADE_TIME), 0, 1);
+    chunk.uniforms.uTileMix.value = chunk.mix;
+    if (chunk.mix === 0 || away > reach * 1.8) {
+      chunk.texture.dispose();
+      chunk.texture = null;
+      chunk.mix = 0;
+      chunk.uniforms.uTileMix.value = 0;
+      chunk.uniforms.uTile.value = null;
+    }
+  }
+}
+
+// haze sits beyond the point the camera looks at; clouds thin out as the camera comes down
+function updateAir(now) {
+  const dist = cameraDistance();
+  shared.uHazeNear.value = dist * 1.05;
+  shared.uHazeFar.value = dist * 2.1;
+  scene.fog.near = dist * 1.7;
+  scene.fog.far = dist * 3.3;
+  if (clouds) {
+    clouds.material.uniforms.uTime.value = now / 1000;
+    clouds.material.uniforms.uAmount.value = 0.42 * THREE.MathUtils.smoothstep(dist, MIN_DIST * 1.3, maxDist * 0.75);
+  }
 }
 
 function tiltFor(dist) {
@@ -708,8 +775,8 @@ function animate(now) {
   lastFrame = now;
   stepTween(now);
   controls.update(dt);
-  scene.fog.near = cameraDistance() * 1.1;
-  scene.fog.far = cameraDistance() * 2.6;
+  updateTiles(dt);
+  updateAir(now);
   renderer.render(scene, camera);
   updateOverlays(dt);
   requestAnimationFrame(animate);
@@ -821,9 +888,9 @@ async function main() {
   initScene();
 
   try {
-    const img = await loadMapImage();
+    const [img, tiles] = await Promise.all([loadMapImage(), loadTiles()]);
     await loadHeightmap(img);
-    buildTerrain(loadTextures(img));
+    buildTerrain(tiles);
   } catch (err) {
     console.error(err);
     document.getElementById('map-placeholder').hidden = false;
