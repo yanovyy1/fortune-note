@@ -38,6 +38,7 @@ let tween = null;
 
 let renderer;
 let scene;
+let sun;
 let camera;
 let controls;
 
@@ -360,6 +361,7 @@ function buildTerrain({ grid, overview, tileUrl, tiles }) {
       });
       scene.add(new THREE.Mesh(geometry, material));
       chunks.push({
+        geometry,
         cx: (column + 0.5) * size - worldSize / 2,
         cz: (row + 0.5) * size - worldSize / 2,
         half: size / 2,
@@ -477,8 +479,8 @@ function initScene() {
   camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.05, 100);
 
   scene.add(new THREE.AmbientLight('#fff8ec', 1.05));
-  const sun = new THREE.DirectionalLight('#fff4e0', 0.6);
-  sun.position.set(-4, 6, -3);
+  sun = new THREE.DirectionalLight('#fff4e0', 0.6);
+  sun.position.set(-0.55, 0.7, -0.45); // same direction as tools/bake-map.mjs
   scene.add(sun);
 
   controls = createMapControls({
@@ -589,18 +591,24 @@ function isOpen(id) {
 
 // on phones the card is a sheet above the bottom pill: bring the place into the free upper part
 function focusMarker(entry, dist = cameraDistance()) {
+  if (entry.hasModel) dist = Math.min(dist, 2.4);
+  let x = entry.world.x;
   let z = entry.world.z;
+  const { clientWidth: w, clientHeight: h } = renderer.domElement;
+  const worldPerPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / h;
   if (mobileQuery.matches) {
-    const h = renderer.domElement.clientHeight;
-    const worldPerPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / h;
     z += 0.22 * h * worldPerPx;
+  } else if (entry.hasModel && w < 960) {
+    // Leave room to the right of the city for the card on narrow desktops.
+    x += (480 - w / 2) * worldPerPx;
   }
-  flyTo(entry.world.x, z, dist);
+  flyTo(x, z, dist);
 }
 
 function showPopup(entry) {
   // one floating surface at a time: the card replaces search, and on phones the layers sheet too
-  if (isOpen('search-overlay') || (mobileQuery.matches && isOpen('layers-panel'))) setPanel(null);
+  const compact = mobileQuery.matches || (entry.hasModel && renderer.domElement.clientWidth < 960);
+  if (isOpen('search-overlay') || (compact && isOpen('layers-panel'))) setPanel(null);
   openPopup = entry;
   const popup = document.getElementById('loc-popup');
   popup.querySelector('.loc-popup-body').innerHTML = popupHtml(entry.loc);
@@ -623,6 +631,7 @@ function renderLocations(locations) {
     const [wx, wz] = toWorldXZ(loc.x, loc.y);
     const entry = {
       loc,
+      hasModel: !!loc.terrainModel,
       el,
       badge: el.querySelector('.marker-badge'),
       label: el.querySelector('.marker-label'),
@@ -636,11 +645,23 @@ function renderLocations(locations) {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       if (entry.down && Math.hypot(e.clientX - entry.down[0], e.clientY - entry.down[1]) > 6) return;
-      if (mobileQuery.matches) focusMarker(entry);
+      if (mobileQuery.matches || entry.hasModel) focusMarker(entry);
       showPopup(entry);
     });
     container.appendChild(el);
     markers.push(entry);
+    if (loc.terrainModel) {
+      // The landmark lives in the terrain scene independently of the marker layer.
+      const { src, diameter } = loc.terrainModel;
+      const width = diameter * heightmap.worldSize / MAP_CONFIG.width;
+      import('./terrain-model.js?v=20261226c')
+        .then(({ addTerrainModel }) => addTerrainModel({
+          src, width, x: wx, z: wz, ground: heightAt(wx, wz),
+          scene, renderer, sun, chunks, shared,
+        }))
+        .then((landmark) => { entry.landmark = landmark; })
+        .catch((err) => console.warn(`Cannot load terrain model for ${loc.name}`, err));
+    }
   });
   measureLabels();
   document.fonts.ready.then(measureLabels);
@@ -686,20 +707,26 @@ function updateOverlays(dt) {
   const size = markerSize();
   const r = size / 2;
 
-  function placeAt({ m, x, y, z }) {
-    m.el.style.transform = `translate(${x - 65}px, ${y - r}px)`;
+  function placeAt({ m, x, z }) {
+    m.el.style.transform = `translate(${x - 65}px, ${m.box.t}px)`;
     m.el.style.zIndex = String(Math.round((1 - z) * 1e6));
   }
 
   const shown = [];
   markers.forEach((m) => {
-    projected.copy(m.world).project(camera);
+    projected.copy(m.landmark?.peak || m.world).project(camera);
     // hidden markers stay in the DOM and fade out in place
     if (hiddenTypes.has(m.loc.type) || projected.z >= 1) {
+      m.box = null;
       stepFades(m, false, false, dt);
       return;
     }
-    shown.push({ m, x: (projected.x + 1) / 2 * w, y: (1 - projected.y) / 2 * h, z: projected.z });
+    const x = (projected.x + 1) / 2 * w;
+    // Leave room between the label and the spire.
+    const gap = m.landmark ? size / 2 + LABEL_GAP + LABEL_HEIGHT + 7 : 0;
+    const y = (1 - projected.y) / 2 * h - gap;
+    m.box = { l: x - r, r: x + r, t: y - r, b: y + r };
+    shown.push({ m, x, z: projected.z });
   });
 
   // the open card's marker first, then the more important places; a marker that would
@@ -708,7 +735,7 @@ function updateOverlays(dt) {
     || PRIORITY[a.m.loc.type] - PRIORITY[b.m.loc.type]);
   const badges = [];
   const placed = shown.filter((s) => {
-    const box = { l: s.x - r, r: s.x + r, t: s.y - r, b: s.y + r };
+    const box = s.m.box;
     const free = s.m === openPopup || !badges.some((o) => overlaps(box, o, 2));
     if (free) badges.push(box);
     else {
@@ -720,15 +747,15 @@ function updateOverlays(dt) {
 
   // labels go in the same order and never cover a badge or another label
   const taken = [...badges];
-  placed.forEach(({ m, x, y, z }) => {
+  placed.forEach(({ m, x, z }) => {
     const lw = m.labelWidth || 0;
-    const top = y + r + LABEL_GAP;
+    const top = m.box.b + LABEL_GAP;
     const box = { l: x - lw / 2, r: x + lw / 2, t: top, b: top + LABEL_HEIGHT };
     const inside = box.l >= 4 && box.r <= w - 4;
     const free = inside && !taken.some((o) => overlaps(box, o, 4));
     stepFades(m, true, free, dt);
     if (free) taken.push(box);
-    placeAt({ m, x, y, z });
+    placeAt({ m, x, z });
   });
 
   if (openPopup) {
@@ -737,6 +764,8 @@ function updateOverlays(dt) {
       closePopup();
       return;
     }
+    popup.hidden = !mobileQuery.matches && !openPopup.box;
+    if (popup.hidden) return;
     // on phones the card is a bottom sheet laid out by CSS
     if (mobileQuery.matches) {
       popup.style.transform = '';
@@ -750,14 +779,23 @@ function updateOverlays(dt) {
     const railRight = document.querySelector('.rail').getBoundingClientRect().right;
 
     // above the marker, else under its label, else wherever covers it least
-    const above = y - r - 10 - ph;
-    const below = y + r + LABEL_GAP + LABEL_HEIGHT + 10;
+    const above = openPopup.box.t - 10 - ph;
+    const below = openPopup.box.b + LABEL_GAP + LABEL_HEIGHT + 10;
     let top;
     if (above >= 8) top = above;
     else if (below + ph <= h - 8) top = below;
     else top = y - 8 > h - y ? Math.max(8, above) : Math.min(below, h - 8 - ph);
 
     let left = THREE.MathUtils.clamp(x - pw / 2, railRight + 8, Math.max(railRight + 8, w - pw - 8));
+    let cardLeft = openPopup.box.r + 16;
+    if (openPopup.landmark) {
+      projected.copy(openPopup.landmark.right).project(camera);
+      cardLeft = Math.max(cardLeft, (projected.x + 1) / 2 * w + 20);
+    }
+    if (openPopup.landmark && cardLeft + pw <= w - 8) {
+      left = cardLeft;
+      top = THREE.MathUtils.clamp(y - ph / 2, 8, h - ph - 8);
+    }
     // step past the layers panel rather than sit on it
     if (isOpen('layers-panel')) {
       const pr = document.getElementById('layers-panel').getBoundingClientRect();

@@ -3,6 +3,7 @@
     "id": "solatorin",
     "name": "Солаторин",
     "type": "capital",
+    "terrainModel": { "src": "assets/models/Solatorin.glb", "diameter": 36 },
     "x": 513,
     "y": 766,
     "region": "Солаторин",
