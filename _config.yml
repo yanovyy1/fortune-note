@@ -1,0 +1,9 @@
+# GitHub Pages serves the approved assets only. Local annotation previews
+# and mesh builders remain available in the working copy.
+exclude:
+  - preview
+  - tools
+  - refs
+  - concepts
+  - AGENTS.md
+  - node_modules

@@ -78,7 +78,7 @@ html, body {
   color: var(--ink);
 }
 
-/* map background: radial, no grain, no vignette */
+/* The transparent canvas reveals the backdrop beyond the ocean. */
 #map {
   position: absolute;
   inset: 0;
@@ -512,6 +512,21 @@ html, body {
     box-shadow: 0 0 0 3px rgba(15, 5, 5, 0.6), 0 0 16px rgba(211, 238, 237, 0.35);
   }
 }
+.marker-badge.marker-model {
+  background: none;
+  border: none;
+  box-shadow: none;
+  filter: drop-shadow(0 3px 4px rgba(15, 5, 5, 0.85));
+  transition: filter 0.15s ease;
+}
+.marker-model canvas { width: 100%; height: 100%; }
+@media (hover: hover) {
+  .marker:hover .marker-model {
+    --hover-scale: 1;
+    box-shadow: none;
+    filter: drop-shadow(0 0 5px rgba(211, 238, 237, 0.8));
+  }
+}
 .marker-label {
   font-family: var(--font-display);
   font-weight: 400;
@@ -564,4 +579,32 @@ html, body {
   .layer-row { padding: var(--s-3) var(--s-4); }
   .splash-title { font-size: var(--fs-4); }
   .splash-btn { padding: var(--s-4) var(--s-8); }
+}
+
+/* Only visible in the terrain preview. */
+#terrain-preview {
+  position: fixed;
+  top: 20px;
+  right: 24px;
+  z-index: 997;
+  display: flex;
+  padding: 4px;
+  gap: 2px;
+}
+#terrain-preview button {
+  display: grid;
+  place-items: center;
+  font: var(--fs--1) var(--font-mono);
+  color: var(--ink-soft);
+  border: 0;
+  border-radius: var(--radius-m);
+  padding: 9px;
+  background: transparent;
+  cursor: pointer;
+}
+#terrain-preview button:hover { background: var(--accent-hover); }
+#terrain-preview button[aria-pressed="true"] { background: var(--ink); color: var(--bg-2); }
+@media (max-width: 720px) {
+  #terrain-preview { top: 12px; right: 50%; transform: translateX(50%); }
+  #terrain-preview button { white-space: nowrap; padding: 9px 7px; }
 }

@@ -1,0 +1,13 @@
+{
+  "name": "fn-solatorin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node check.mjs"
+  },
+  "dependencies": {
+    "gltfpack": "1.3.0",
+    "three": "0.169.0"
+  }
+}

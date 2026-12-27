@@ -2,6 +2,8 @@ const MAP_CONFIG = {
   // Size of the texture source in its own units; location x/y use these units.
   width: 1280,
   height: 1280,
+  continents: 'assets/map/continents/',
+  // Source and legacy assets for offline tools and the low-poly comparison.
   src: 'assets/map/main_map.svg',
   // Painted picture of the map, baked by tools/bake-map.mjs: an overview plus detailed tiles.
   tiles: 'assets/map/tiles/',

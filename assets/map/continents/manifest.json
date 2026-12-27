@@ -1,0 +1,39 @@
+{
+  "worldSize": 10,
+  "sea": -0.05,
+  "continents": [
+    {
+      "id": "solatorin",
+      "glb": "8092f32eb543",
+      "jpg": "ea906581f7f6",
+      "bounds": [
+        112,
+        144,
+        512,
+        1024
+      ]
+    },
+    {
+      "id": "corpes",
+      "glb": "eef9a3660e1c",
+      "jpg": "9341eb205cdf",
+      "bounds": [
+        384,
+        100,
+        528,
+        384
+      ]
+    },
+    {
+      "id": "arklav",
+      "glb": "b7b77ce8588c",
+      "jpg": "a2cc83787841",
+      "bounds": [
+        752,
+        288,
+        448,
+        816
+      ]
+    }
+  ]
+}

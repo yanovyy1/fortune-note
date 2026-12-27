@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { createMapControls } from './map-controls.js?v=20261115b'; // bump ?v= with index.html so phones drop cached files
+import { hash, sculpt } from './sculpt.mjs?v=20261226b';
+import { createMapControls } from './map-controls.js?v=20261227n'; // bump ?v= with index.html so phones drop cached files
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
 const LAYER_TYPES = [
@@ -22,7 +23,7 @@ const mobileQuery = window.matchMedia('(max-width: 720px)');
 
 // camera: distance range and tilt (angle from straight down) at each end of it;
 // the far end is fitted to the viewport so narrow screens can see all continents
-const MIN_DIST = 1.7; // about one texel of the detailed tiles per screen pixel
+const MIN_DIST = 1.7;
 let maxDist = 15;
 const TILT_FAR = 0.3;
 const TILT_NEAR = 1.0;
@@ -33,8 +34,12 @@ const hiddenTypes = new Set();
 const markers = []; // { loc, el, world: Vector3 }
 let locationsIndex = [];
 let openPopup = null; // marker entry
+let continents = null;
 let heightmap = null; // { size, worldSize, heights: Float32Array (already scaled) }
 let tween = null;
+const preview = new URLSearchParams(location.search).get('terrain') === 'lowpoly';
+const painted = new THREE.Group();
+let lowPoly = null;
 
 let renderer;
 let scene;
@@ -59,12 +64,12 @@ function markerSize() {
 // data uses image coordinates (0,0 = top-left, y grows downward) in MAP_CONFIG units;
 // the terrain spans [-worldSize/2, worldSize/2] on x and z, with z growing "down" the image.
 function toWorldXZ(x, y) {
-  const ws = heightmap.worldSize;
+  const ws = (continents ?? heightmap).worldSize;
   return [(x / MAP_CONFIG.width - 0.5) * ws, (y / MAP_CONFIG.height - 0.5) * ws];
 }
 
 function toMapXY(wx, wz) {
-  const ws = heightmap.worldSize;
+  const ws = (continents ?? heightmap).worldSize;
   return [(wx / ws + 0.5) * MAP_CONFIG.width, (wz / ws + 0.5) * MAP_CONFIG.height];
 }
 
@@ -73,6 +78,7 @@ function rawHeight(ix, iz) {
 }
 
 function heightAt(wx, wz) {
+  if (continents) return continents.heightAt(wx, wz);
   const { size, worldSize } = heightmap;
   const fx = THREE.MathUtils.clamp((wx / worldSize + 0.5) * (size - 1), 0, size - 1);
   const fz = THREE.MathUtils.clamp((wz / worldSize + 0.5) * (size - 1), 0, size - 1);
@@ -162,14 +168,14 @@ async function loadHeightmap(img) {
     heights = out;
   }
 
-  heightmap = { size, worldSize: meta.worldSize, heights };
+  heightmap = { size, worldSize: meta.worldSize, heights: sculpt(heights, size, meta.worldSize, sea) };
 }
 
 
 // The map is painted offline (tools/bake-map.mjs): one overview picture of the whole world and a
 // grid of detailed tiles. The relief is split into the same grid of chunks; every chunk shows
 // the overview and cross-fades to its own tile once the camera is close enough to need it.
-const CHUNK_SEGMENTS = 128;
+const TERRAIN_SEGMENTS = 1024;
 const TILE_SHOW_DIST = 4.5; // camera distance under which the detailed tiles come in
 const TILE_FADE_TIME = 0.4;
 const HAZE_COLOR = '#5d7389';
@@ -178,11 +184,34 @@ const chunks = []; // { cx, cz, half, url, uniforms, texture, loading, mix }
 // uniforms every chunk shares, so one write reaches them all
 const shared = {
   uOverview: { value: null },
+  uBrush: { value: null },
+  uSea: { value: MAP_CONFIG.seaLevel * MAP_CONFIG.heightScale },
   uHazeColor: { value: new THREE.Color(HAZE_COLOR) },
   uHazeNear: { value: 10 },
   uHazeFar: { value: 30 },
 };
-let clouds = null;
+let previewClouds = null;
+
+// A small repeating dry-brush grain. Mips filter away the bristles at a
+// distance. The two projections below keep them fine even on near-vertical rock.
+function brushTexture() {
+  const side = 256;
+  const data = new Uint8Array(side * side);
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      let sum = 0;
+      for (let k = 0; k < 8; k++) sum += hash(x, (y + k) % side);
+      data[y * side + x] = 255 * (0.74 * sum / 8 + 0.26 * hash(x + side, y));
+    }
+  }
+  const texture = new THREE.DataTexture(data, side, side, THREE.RedFormat);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 function paintedTexture(texture) {
   // rows of the picture run north to south like the heightmap, and the shaders work on raw sRGB
@@ -196,7 +225,7 @@ async function loadTiles() {
   const manifest = await fetch(`${MAP_CONFIG.tiles}manifest.json`, { cache: 'no-cache' }).then((r) => r.json());
   const url = (name) => `${MAP_CONFIG.tiles}${name}?v=${manifest.version}`;
   const overview = paintedTexture(await new THREE.TextureLoader().loadAsync(url(manifest.overview)));
-  return { grid: manifest.grid, overview, tileUrl: (row, column) => url(`z2_${row}_${column}.webp`), tiles: manifest.tiles };
+  return { ...manifest, overview, tileUrl: (row, column) => url(`z2_${row}_${column}.webp`) };
 }
 
 // radial alpha fade, so the square edges of the map dissolve into the page background;
@@ -230,12 +259,14 @@ const TERRAIN_VERTEX = /* glsl */ `
   }
 `;
 
-// The light, the shadows and the sea are all in the painted picture; the shader only adds the
-// air: a pale haze over whatever lies beyond the point the camera looks at.
+// The light, the shadows and the sea are all in the painted picture; the shader adds grain and
+// a pale haze over whatever lies beyond the point the camera looks at.
 const TERRAIN_FRAGMENT = /* glsl */ `
   #include <fog_pars_fragment>
   uniform sampler2D uOverview;
   uniform sampler2D uTile;
+  uniform sampler2D uBrush;
+  uniform float uSea;
   uniform float uTileMix;
   uniform vec3 uHazeColor;
   uniform float uHazeNear;
@@ -246,7 +277,16 @@ const TERRAIN_FRAGMENT = /* glsl */ `
 
   void main() {
     vec3 col = texture2D(uOverview, vUv).rgb;
-    if (uTileMix > 0.0) col = mix(col, texture2D(uTile, vTileUv).rgb, uTileMix);
+    if (uTileMix > 0.0) {
+      vec3 paint = texture2D(uTile, vTileUv).rgb;
+      vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+      vec2 uv = vPos.xz + vPos.y * vec2(0.31, -0.24);
+      float a = texture2D(uBrush, vec2(uv.x, vPos.y) * 5.2).r;
+      float b = texture2D(uBrush, vec2(uv.y, vPos.y) * 6.7).r;
+      float stone = (1.0 - n.y * n.y) * smoothstep(0.01, 0.045, vPos.y - uSea);
+      paint *= 1.0 + stone * (mix(a, b, n.x * n.x) - 0.5) * 0.51;
+      col = mix(col, paint, uTileMix);
+    }
 
     float haze = smoothstep(uHazeNear, uHazeFar, distance(cameraPosition, vPos));
     col = mix(col, uHazeColor, haze * 0.55);
@@ -267,13 +307,10 @@ const CLOUD_VERTEX = /* glsl */ `
   }
 `;
 
-// thin drifting cloud, drawn above the peaks so it slides over the land as the camera moves
-const CLOUD_FRAGMENT = /* glsl */ `
+// The comparison view and main camera sample the same moving cloud field.
+const CLOUD_PATTERN = /* glsl */ `
   uniform float uTime;
   uniform float uAmount;
-  varying vec2 vUv;
-  varying vec2 vWorld;
-
   float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float noise(vec2 p) {
     vec2 i = floor(p);
@@ -293,36 +330,56 @@ const CLOUD_FRAGMENT = /* glsl */ `
     return v;
   }
 
-  void main() {
-    vec2 p = vWorld * 0.5 + uTime * vec2(0.012, 0.004);
+  float cloudCover(vec2 point) {
+    vec2 p = point * 0.5 + uTime * vec2(0.012, 0.004);
     float broad = fbm(p);
     float wisps = fbm(p * 2.6 + broad * 1.5 - uTime * 0.008);
-    float cover = smoothstep(0.5, 0.8, broad * 0.65 + wisps * 0.35);
-    float fade = 1.0 - smoothstep(0.38, 0.5, length(vUv - 0.5));
-    gl_FragColor = vec4(vec3(0.78, 0.85, 0.90), cover * uAmount * fade);
+    return smoothstep(0.5, 0.8, broad * 0.65 + wisps * 0.35);
   }
 `;
 
-function buildTerrain({ grid, overview, tileUrl, tiles }) {
+const clouds = {
+  uniforms: { uTime: { value: 0 }, uAmount: { value: 0 } },
+  fragment: /* glsl */ `
+    ${CLOUD_PATTERN}
+    // Project the original cloud plane onto the camera ray, then blend
+    // above the finished volume so fog cannot attenuate the cloud layer.
+    vec3 overClouds(vec3 below, vec2 uv) {
+      if (uAmount <= 0.) return below;
+      vec3 eye = fogView[3].xyz;
+      vec3 ray = mat3(fogView) * (fogProjection * vec4(uv * 2. - 1., 0., 1.)).xyz;
+      vec2 point = eye.xz + ray.xz * ((.8 - eye.y) / ray.y);
+      float fade = 1. - smoothstep(.44, .82, length(point) * fogScale * .1);
+      if (fade <= 0.) return below;
+      return mix(below, vec3(.45, .55, .68), cloudCover(point) * uAmount * fade * .29);
+    }
+  `,
+};
+
+function buildTerrain({ grid, overview, tileUrl, tiles, tileSize = 1024, border = 0 }) {
+  const segments = TERRAIN_SEGMENTS / grid;
   const { worldSize } = heightmap;
+  scene.add(painted);
   shared.uOverview.value = overview;
-  const n = CHUNK_SEGMENTS + 1;
+  shared.uBrush.value = brushTexture();
+  const n = segments + 1;
   const size = worldSize / grid;
 
   // every chunk has the same triangles and the same tile coordinates
   const index = [];
-  for (let z = 0; z < CHUNK_SEGMENTS; z++) {
-    for (let x = 0; x < CHUNK_SEGMENTS; x++) {
+  for (let z = 0; z < segments; z++) {
+    for (let x = 0; x < segments; x++) {
       const a = z * n + x;
       index.push(a, a + n, a + 1, a + 1, a + n, a + n + 1);
     }
   }
   const indexAttribute = new THREE.BufferAttribute(new Uint16Array(index), 1);
+  // The gutter holds neighbouring pixels for bilinear and mip filtering.
+  const tileSide = tileSize + 2 * border;
   const tileUv = new Float32Array(n * n * 2);
   for (let i = 0; i < n * n; i++) {
-    // half a texel in from the edge, so neighbouring tiles meet without a seam
-    tileUv[i * 2] = (((i % n) / CHUNK_SEGMENTS) * 1023 + 0.5) / 1024;
-    tileUv[i * 2 + 1] = ((Math.floor(i / n) / CHUNK_SEGMENTS) * 1023 + 0.5) / 1024;
+    tileUv[i * 2] = (((i % n) / segments) * tileSize + border) / tileSide;
+    tileUv[i * 2 + 1] = ((Math.floor(i / n) / segments) * tileSize + border) / tileSide;
   }
   const tileUvAttribute = new THREE.BufferAttribute(tileUv, 2);
   const detailed = new Set(tiles.map(([row, column]) => row * grid + column));
@@ -332,8 +389,8 @@ function buildTerrain({ grid, overview, tileUrl, tiles }) {
       const position = new Float32Array(n * n * 3);
       const uv = new Float32Array(n * n * 2);
       for (let i = 0; i < n * n; i++) {
-        const fx = (column + (i % n) / CHUNK_SEGMENTS) / grid;
-        const fz = (row + Math.floor(i / n) / CHUNK_SEGMENTS) / grid;
+        const fx = (column + (i % n) / segments) / grid;
+        const fz = (row + Math.floor(i / n) / segments) / grid;
         const wx = (fx - 0.5) * worldSize;
         const wz = (fz - 0.5) * worldSize;
         position.set([wx, heightAt(wx, wz), wz], i * 3);
@@ -345,6 +402,7 @@ function buildTerrain({ grid, overview, tileUrl, tiles }) {
       geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       geometry.setAttribute('tileUv', tileUvAttribute);
       geometry.computeBoundingSphere();
+      geometry.computeBoundingBox();
 
       const uniforms = {
         ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
@@ -359,7 +417,7 @@ function buildTerrain({ grid, overview, tileUrl, tiles }) {
         transparent: true,
         fog: true,
       });
-      scene.add(new THREE.Mesh(geometry, material));
+      painted.add(new THREE.Mesh(geometry, material));
       chunks.push({
         geometry,
         cx: (column + 0.5) * size - worldSize / 2,
@@ -390,20 +448,30 @@ function buildTerrain({ grid, overview, tileUrl, tiles }) {
   water.position.y = MAP_CONFIG.seaLevel * MAP_CONFIG.heightScale + 0.001;
   water.renderOrder = 1;
   scene.add(water);
+}
 
-  clouds = new THREE.Mesh(
+function buildPreviewClouds(worldSize) {
+  previewClouds = new THREE.Mesh(
     new THREE.PlaneGeometry(worldSize * 1.2, worldSize * 1.2).rotateX(-Math.PI / 2),
     new THREE.ShaderMaterial({
       vertexShader: CLOUD_VERTEX,
-      fragmentShader: CLOUD_FRAGMENT,
-      uniforms: { uTime: { value: 0 }, uAmount: { value: 0 } },
+      fragmentShader: /* glsl */ `
+        ${CLOUD_PATTERN}
+        varying vec2 vUv;
+        varying vec2 vWorld;
+        void main() {
+          float fade = 1.0 - smoothstep(0.38, 0.5, length(vUv - 0.5));
+          gl_FragColor = vec4(vec3(0.78, 0.85, 0.90), cloudCover(vWorld) * uAmount * fade);
+        }
+      `,
+      uniforms: clouds.uniforms,
       transparent: true,
       depthWrite: false,
     }),
   );
-  clouds.position.y = 0.8;
-  clouds.renderOrder = 2;
-  scene.add(clouds);
+  previewClouds.position.y = 0.8;
+  previewClouds.renderOrder = 2;
+  scene.add(previewClouds);
 }
 
 function loadTile(chunk) {
@@ -421,28 +489,49 @@ function loadTile(chunk) {
   paintedTexture(texture);
 }
 
-// brings in the tiles around the point the camera looks at and lets go of the ones left behind
+// The camera is tilted. A circle around the target loads many tiles behind
+// the camera while missing visible slopes. Cull against the actual view,
+// then prioritise the centre and the near side of the terrain.
+const tileFrustum = new THREE.Frustum();
+const viewProjection = new THREE.Matrix4();
+const visibleTiles = [];
 function updateTiles(dt) {
   const dist = cameraDistance();
   const { target } = controls.view;
-  const close = dist < TILE_SHOW_DIST;
-  const reach = dist * 0.7 + 0.5;
+  const close = painted.visible && dist < TILE_SHOW_DIST;
+  const limit = mobileQuery.matches ? 12 : 24;
+  let loading = 0;
+  visibleTiles.length = 0;
+  if (close) {
+    tileFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  }
   for (const chunk of chunks) {
     if (!chunk.url) continue;
-    const away = Math.hypot(
-      Math.max(Math.abs(target.x - chunk.cx) - chunk.half, 0),
-      Math.max(Math.abs(target.z - chunk.cz) - chunk.half, 0),
-    );
-    if (close && away < reach && !chunk.texture && !chunk.loading) loadTile(chunk);
+    if (chunk.loading) loading++;
+    chunk.wanted = false;
+    if (!close || !tileFrustum.intersectsBox(chunk.geometry.boundingBox)) continue;
+    const dx = chunk.cx - target.x;
+    const dz = chunk.cz - target.z;
+    // Keep a small margin for resident tiles to prevent churn on slow pans.
+    chunk.priority = Math.hypot(dx, dz - dist * 0.13) - (chunk.texture || chunk.loading ? 0.12 : 0);
+    visibleTiles.push(chunk);
+  }
+  visibleTiles.sort((a, b) => a.priority - b.priority);
+  for (let i = 0; i < Math.min(limit, visibleTiles.length); i++) {
+    const chunk = visibleTiles[i];
+    chunk.wanted = true;
+    if (!chunk.texture && !chunk.loading && loading < 4) {
+      loadTile(chunk);
+      loading++;
+    }
+  }
+  for (const chunk of chunks) {
     if (!chunk.texture) continue;
-    const goal = close ? 1 : 0;
-    chunk.mix = THREE.MathUtils.clamp(chunk.mix + (goal > chunk.mix ? 1 : -1) * (dt / TILE_FADE_TIME), 0, 1);
+    chunk.mix = THREE.MathUtils.clamp(chunk.mix + (chunk.wanted ? 1 : -1) * dt / TILE_FADE_TIME, 0, 1);
     chunk.uniforms.uTileMix.value = chunk.mix;
-    if (chunk.mix === 0 || away > reach * 1.8) {
+    if (!chunk.wanted && chunk.mix === 0) {
       chunk.texture.dispose();
       chunk.texture = null;
-      chunk.mix = 0;
-      chunk.uniforms.uTileMix.value = 0;
       chunk.uniforms.uTile.value = null;
     }
   }
@@ -455,15 +544,39 @@ function updateAir(now) {
   shared.uHazeFar.value = dist * 2.1;
   scene.fog.near = dist * 1.7;
   scene.fog.far = dist * 3.3;
-  if (clouds) {
-    clouds.material.uniforms.uTime.value = now / 1000;
-    clouds.material.uniforms.uAmount.value = 0.42 * THREE.MathUtils.smoothstep(dist, MIN_DIST * 1.3, maxDist * 0.75);
-  }
+  clouds.uniforms.uTime.value = now / 1000;
+  clouds.uniforms.uAmount.value = 0.42 * THREE.MathUtils.smoothstep(dist, MIN_DIST * 1.3, maxDist * 0.75);
+  if (previewClouds) previewClouds.visible = clouds.uniforms.uAmount.value > 0;
 }
 
 function tiltFor(dist) {
   const t = THREE.MathUtils.clamp((maxDist - dist) / (maxDist - MIN_DIST), 0, 1);
   return THREE.MathUtils.lerp(TILT_FAR, TILT_NEAR, t * t * (3 - 2 * t));
+}
+
+// Constrain the focus, not the eye (which moves south as the view tilts).
+// Reserve more room to pan when zoomed into the outer coasts.
+function clampMapTarget(target, dist) {
+  const { clamp, degToRad } = THREE.MathUtils;
+  const half = (continents?.worldSize ?? heightmap?.worldSize ?? 10) / 2;
+  if (preview) {
+    target.x = clamp(target.x, -half, half);
+    target.z = clamp(target.z, -half, half);
+    return;
+  }
+  const halfHeight = dist * Math.tan(degToRad(camera.fov / 2));
+  const halfWidth = halfHeight * camera.aspect;
+  // Keep the overview close to centre even on tall phone screens.
+  const pan = 1 - .8 * THREE.MathUtils.smoothstep(dist / maxDist, .58, 1);
+  const limitX = pan * Math.max(0, .836 * half - .50 * halfWidth);
+  const limitZ = pan * Math.max(0, .784 * half - .28 * halfHeight);
+  target.x = clamp(target.x, -limitX, limitX);
+  target.z = clamp(target.z, -limitZ, limitZ);
+
+  // Cut off the empty corners beyond Solatorin and Arklav.
+  target.x = Math.max(target.x, -.88 * half + .48 * Math.abs(target.z));
+  target.z = clamp(target.z, -.90 * half + .59 * target.x, 1.17 * half - .66 * target.x);
+  target.x = Math.min(target.x, .85 * half + .45 * target.z, .90 * half - .33 * target.z);
 }
 
 function initScene() {
@@ -478,10 +591,12 @@ function initScene() {
 
   camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.05, 100);
 
-  scene.add(new THREE.AmbientLight('#fff8ec', 1.05));
-  sun = new THREE.DirectionalLight('#fff4e0', 0.6);
-  sun.position.set(-0.55, 0.7, -0.45); // same direction as tools/bake-map.mjs
-  scene.add(sun);
+  if (preview) {
+    scene.add(new THREE.AmbientLight('#fff8ec', 1.05));
+    sun = new THREE.DirectionalLight('#fff4e0', 0.6);
+    sun.position.set(-0.55, 0.7, -0.45); // same direction as tools/bake-map.mjs
+    scene.add(sun);
+  }
 
   controls = createMapControls({
     camera,
@@ -490,7 +605,7 @@ function initScene() {
     place: placeCamera,
     minDist: MIN_DIST,
     maxDist: () => maxDist,
-    bounds: () => (heightmap ? heightmap.worldSize : 10) / 2,
+    clampTarget: clampMapTarget,
     onStart: () => { tween = null; },
   });
 
@@ -595,12 +710,17 @@ function focusMarker(entry, dist = cameraDistance()) {
   let x = entry.world.x;
   let z = entry.world.z;
   const { clientWidth: w, clientHeight: h } = renderer.domElement;
-  const worldPerPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / h;
+  const span = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   if (mobileQuery.matches) {
-    z += 0.22 * h * worldPerPx;
+    // If the pan limit leaves the place under the sheet, use search zoom.
+    const target = entry.world.clone();
+    target.z += .22 * dist * span;
+    clampMapTarget(target, dist);
+    if (!preview && target.z < z + .16 * dist * span) dist = Math.min(dist, 4);
+    z += .22 * dist * span;
   } else if (entry.hasModel && w < 960) {
     // Leave room to the right of the city for the card on narrow desktops.
-    x += (480 - w / 2) * worldPerPx;
+    x += (480 - w / 2) * dist * span / h;
   }
   flyTo(x, z, dist);
 }
@@ -631,11 +751,11 @@ function renderLocations(locations) {
     const [wx, wz] = toWorldXZ(loc.x, loc.y);
     const entry = {
       loc,
-      hasModel: !!loc.terrainModel,
+      hasModel: !!(loc.terrainModel || loc.model),
       el,
       badge: el.querySelector('.marker-badge'),
       label: el.querySelector('.marker-label'),
-      world: new THREE.Vector3(wx, Math.max(heightAt(wx, wz), 0), wz),
+      world: new THREE.Vector3(wx, continents ? heightAt(wx, wz) : Math.max((lowPoly?.heightAt ?? heightAt)(wx, wz), 0), wz),
       badgeFade: 0,
       labelFade: 0,
       labelFreeFor: 0,
@@ -653,14 +773,20 @@ function renderLocations(locations) {
     if (loc.terrainModel) {
       // The landmark lives in the terrain scene independently of the marker layer.
       const { src, diameter } = loc.terrainModel;
-      const width = diameter * heightmap.worldSize / MAP_CONFIG.width;
-      import('./terrain-model.js?v=20261226c')
+      const width = diameter * (continents ?? heightmap).worldSize / MAP_CONFIG.width;
+      import('./terrain-model.js?v=20261227c')
         .then(({ addTerrainModel }) => addTerrainModel({
           src, width, x: wx, z: wz, ground: heightAt(wx, wz),
-          scene, renderer, sun, chunks, shared,
+          scene, renderer, sun, chunks, shared, painted, lowPoly, legacy: preview,
         }))
         .then((landmark) => { entry.landmark = landmark; })
         .catch((err) => console.warn(`Cannot load terrain model for ${loc.name}`, err));
+    } else if (loc.model) {
+      // The usual badge remains usable while the model loads or if it fails.
+      import('./model-marker.js?v=20261226a')
+        .then(({ loadModelMarker }) => loadModelMarker(loc.model, entry.badge))
+        .then((layout) => { entry.layoutModel = layout; })
+        .catch((err) => console.warn(`Cannot load marker for ${loc.name}`, err));
     }
   });
   measureLabels();
@@ -705,7 +831,8 @@ function updateOverlays(dt) {
   const w = renderer.domElement.clientWidth;
   const h = renderer.domElement.clientHeight;
   const size = markerSize();
-  const r = size / 2;
+  const dist = cameraDistance();
+  const tilt = tiltFor(dist);
 
   function placeAt({ m, x, z }) {
     m.el.style.transform = `translate(${x - 65}px, ${m.box.t}px)`;
@@ -725,7 +852,11 @@ function updateOverlays(dt) {
     // Leave room between the label and the spire.
     const gap = m.landmark ? size / 2 + LABEL_GAP + LABEL_HEIGHT + 7 : 0;
     const y = (1 - projected.y) / 2 * h - gap;
-    m.box = { l: x - r, r: x + r, t: y - r, b: y + r };
+    const width = m.layoutModel ? THREE.MathUtils.clamp(0.43 * h / dist, size * 1.6, 240) : size;
+    const { top, bottom } = m.layoutModel
+      ? m.layoutModel(width, tilt)
+      : { top: size / 2, bottom: size / 2 };
+    m.box = { l: x - width / 2, r: x + width / 2, t: y - top, b: y + bottom };
     shown.push({ m, x, z: projected.z });
   });
 
@@ -792,7 +923,7 @@ function updateOverlays(dt) {
       projected.copy(openPopup.landmark.right).project(camera);
       cardLeft = Math.max(cardLeft, (projected.x + 1) / 2 * w + 20);
     }
-    if (openPopup.landmark && cardLeft + pw <= w - 8) {
+    if ((openPopup.landmark || openPopup.layoutModel) && cardLeft + pw <= w - 8) {
       left = cardLeft;
       top = THREE.MathUtils.clamp(y - ph / 2, 8, h - ph - 8);
     }
@@ -813,9 +944,10 @@ function animate(now) {
   lastFrame = now;
   stepTween(now);
   controls.update(dt);
-  updateTiles(dt);
+  if (preview) updateTiles(dt);
   updateAir(now);
-  renderer.render(scene, camera);
+  if (continents) continents.draw(cameraDistance(), openPopup, dt);
+  else renderer.render(scene, camera);
   updateOverlays(dt);
   requestAnimationFrame(animate);
 }
@@ -891,9 +1023,18 @@ function initSearch() {
 }
 
 function initSplash() {
-  document.getElementById('btn-begin').addEventListener('click', () => {
-    document.getElementById('splash').classList.add('hidden');
+  const button = document.getElementById('btn-begin');
+  const enter = () => document.getElementById('splash').classList.add('hidden');
+  let ready = false;
+  button.addEventListener('click', () => {
+    if (ready) return enter();
+    button.disabled = true;
+    button.textContent = 'Загрузка карты…';
   });
+  return () => {
+    ready = true;
+    if (button.disabled) enter();
+  };
 }
 
 function initControls() {
@@ -918,28 +1059,74 @@ function initControls() {
   setPanel(null);
 }
 
+// Comparison tools exist only at ?terrain=lowpoly. Reuse the camera,
+// landmarks, water and atmosphere when switching between surfaces.
+async function initTerrainPreview() {
+  const { createLowPoly } = await import('./low-poly.js?v=2');
+  lowPoly = await createLowPoly(shared, heightmap.worldSize);
+  scene.add(lowPoly.mesh);
+  const panel = document.getElementById('terrain-preview');
+  function select(mode) {
+    painted.visible = mode === 'painted';
+    lowPoly.mesh.visible = !painted.visible;
+    lowPoly.clay.value = mode === 'clay';
+    document.getElementById('markers').hidden = lowPoly.clay.value;
+    if (lowPoly.clay.value) closePopup();
+    for (const m of markers) {
+      const { x, z } = m.world;
+      m.world.y = Math.max(0, painted.visible ? heightAt(x, z) : lowPoly.heightAt(x, z));
+    }
+    for (const button of panel.querySelectorAll('[data-mode]')) {
+      button.setAttribute('aria-pressed', button.dataset.mode === mode);
+    }
+  }
+  panel.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.mode) select(button.dataset.mode);
+    else {
+      closePopup();
+      flyTo(0, 0, fitDistance());
+    }
+  });
+  setPanel(null);
+  select('low');
+  controls.jump(new THREE.Vector3(0, 0, -2.72), mobileQuery.matches ? 5.2 : 3.65);
+  panel.hidden = false;
+  document.getElementById('splash').classList.add('hidden');
+}
+
 async function main() {
   buildLayerRows();
-  initSplash();
+  const ready = initSplash();
   initControls();
   initSearch();
-  initScene();
+  const locations = fetch('data/locations.json', { cache: 'no-cache' })
+    .then(res => res.json())
+    .catch(err => { console.warn('Cannot load map locations', err); return []; });
 
   try {
-    const [img, tiles] = await Promise.all([loadMapImage(), loadTiles()]);
-    await loadHeightmap(img);
-    buildTerrain(tiles);
+    initScene();
+    if (preview) {
+      const [img, tiles] = await Promise.all([loadMapImage(), loadTiles()]);
+      await loadHeightmap(img);
+      buildTerrain(tiles);
+      await initTerrainPreview();
+      buildPreviewClouds(heightmap.worldSize);
+    } else {
+      const { loadContinents } = await import('./continents.js?v=20261227n');
+      continents = await loadContinents(scene, renderer, camera, clouds);
+    }
+    renderLocations(await locations);
+    requestAnimationFrame(now => {
+      animate(now);
+      ready();
+    });
   } catch (err) {
     console.error(err);
+    document.getElementById('splash').classList.add('hidden');
     document.getElementById('map-placeholder').hidden = false;
-    return;
   }
-
-  const locations = await fetch('data/locations.json', { cache: 'no-cache' })
-    .then((res) => res.json())
-    .catch(() => []);
-  renderLocations(locations);
-  requestAnimationFrame(animate);
 }
 
 main();

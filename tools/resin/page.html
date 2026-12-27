@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Берег Солаторина · Литая смола — Fortune Note</title>
+<style>
+*{box-sizing:border-box}
+body{height:100dvh;margin:0;overflow:hidden;background:#0b2132;color:#fff4d9;font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;outline:none}
+canvas:active{cursor:grabbing}
+header,footer,.actions,#status{position:fixed;z-index:2}
+header{left:clamp(22px,3.3vw,64px);top:clamp(24px,4.6vh,60px);text-shadow:0 2px 10px #05131faa;pointer-events:none}
+header small{display:flex;align-items:center;gap:12px;color:#edcf98;font-size:10px;font-weight:600;letter-spacing:.24em;text-transform:uppercase}
+h1{font:normal clamp(27px,2.6vw,45px)/1.12 Georgia,serif;letter-spacing:-.03em;margin:12px 0 0}
+.actions{right:3.3vw;top:4.6vh;display:flex;gap:9px}
+button{color:#f9edda;display:flex;align-items:center;justify-content:center;gap:9px;cursor:pointer;background:none;font:inherit;border:0;border-radius:32px;transition:background .22s;color-scheme:dark}
+button[hidden]{display:none}
+button:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.actions button,nav{background:#071622bb;border:1px solid #e7d4ae55;backdrop-filter:blur(16px);box-shadow:0 4px 24px #02111f25}
+.actions button{width:44px;height:44px}
+button:hover,.actions button:hover{background:#b1ccdf24}
+svg{fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round;width:18px;height:18px}
+button:not([aria-pressed=true]) .on,button[aria-pressed=true] .off{display:none}
+footer{bottom:max(28px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:14px;left:50%;transform:translateX(-50%);white-space:nowrap}
+nav{display:flex;padding:5px;border-radius:40px}
+nav button{padding:0 19px;height:40px;font-size:13px}
+nav button[aria-pressed=true]{background:#ead3a3;color:#132535}
+footer span{font-size:12px;color:#e3edf8ae;text-shadow:0 2px 6px #041420}
+footer i{margin:0 8px;font-style:normal;color:#eace98}
+#status{left:50%;top:50%;transform:translate(-50%,-50%);letter-spacing:.06em}
+.ready #status,body:not(.ready) footer,body:not(.ready) .actions{display:none}
+body:after{content:'';position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 52%,#04152933 94%),linear-gradient(180deg,#00112652,transparent 24%,transparent 80%,#02121e44)}
+@media(max-width:680px){
+header{left:18px;top:24px}header small{font-size:8px;letter-spacing:.16em;gap:6px}h1{font-size:23px;margin-top:8px}
+.actions{top:22px;right:14px;gap:6px}.actions button{width:36px;height:36px}
+nav button{padding:0 13px;font-size:12px;gap:6px}footer span{display:none}
+}
+@media(max-width:370px){nav svg{display:none}header small{font-size:7px}h1{font-size:20px}}
+@media(max-height:500px){footer span{display:none}footer{bottom:12px}nav button{height:32px}h1{font-size:20px}}
+</style>
+<!-- /*LICENSE*/ -->
+<script type="importmap">/*IMPORTS*/</script>
+</head>
+<body>
+<canvas aria-label="Интерактивная миниатюра побережья Солаторина"></canvas>
+<header><small>Fortune Note <b>·</b> 03 &nbsp; Литая смола</small><h1>Берег Солаторина</h1></header>
+<div id="status">Загрузка миниатюры…</div>
+<div class="actions">
+<button id="pause"><svg viewBox="0 0 24 24"><path class="off" d="M8 5v14M16 5v14" stroke-width="2.6"/><path class="on" d="M6 4l13 8-13 8z"/></svg></button>
+<button id="full" aria-label="Полноэкранный режим" title="Полноэкранный режим"><svg viewBox="0 0 24 24"><path class="off" d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/><path class="on" d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg></button>
+</div>
+<footer>
+<nav aria-label="Ракурс">
+<button data-view><svg viewBox="0 0 24 24"><path d="M2 19l7-13 5 9 3-5 5 9H2zM6 12l3 1 2-3"/></svg>Общий план</button>
+<button data-view><svg viewBox="0 0 24 24"><path d="M2 10q3-4 7 0t7 0q3-3 6-1M2 16q3-4 7 0t7 0q3-3 6-1"/></svg>У берега</button>
+<button data-view><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg>Сверху</button>
+</nav>
+<span>Потяните для вращения <i>·</i> Колесо для приближения</span>
+</footer>
+<script type="module">/*MAIN*/</script>
+</body></html>

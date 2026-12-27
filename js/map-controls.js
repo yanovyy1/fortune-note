@@ -12,7 +12,7 @@ const MOUSE_WHEEL_SPEED = 0.0014;
 const PINCH_WHEEL_SPEED = 0.01;
 const TRACKPAD_IDLE_MS = 400;
 
-export function createMapControls({ camera, dom, surfaces = [dom], place, minDist, maxDist, bounds, onStart }) {
+export function createMapControls({ camera, dom, surfaces = [dom], place, minDist, maxDist, clampTarget, onStart }) {
   const view = { target: new THREE.Vector3(), dist: 1 };
   const goal = { target: new THREE.Vector3(), dist: 1 };
   let targetRate = FOLLOW_RATE;
@@ -30,11 +30,9 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
   const hit = new THREE.Vector3();
 
   function clampState(s) {
-    const half = bounds();
-    s.target.x = THREE.MathUtils.clamp(s.target.x, -half, half);
-    s.target.z = THREE.MathUtils.clamp(s.target.z, -half, half);
-    s.target.y = 0;
     s.dist = THREE.MathUtils.clamp(s.dist, minDist, maxDist());
+    s.target.y = 0;
+    clampTarget(s.target, s.dist);
   }
 
   // ground point under a client-space position, seen from the camera at state `s`
@@ -228,6 +226,8 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
     },
 
     update(dt) {
+      // A resize can change the limits while the camera is gliding.
+      clampState(goal);
       const kt = 1 - Math.exp(-targetRate * dt);
       const kd = 1 - Math.exp(-distRate * dt);
       view.target.lerp(goal.target, kt);

@@ -7,6 +7,7 @@
     "bake": "node bake-map.mjs"
   },
   "dependencies": {
+    "delaunator": "^5.0.1",
     "sharp": "^0.34.0"
   }
 }
