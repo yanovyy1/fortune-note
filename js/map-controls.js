@@ -12,7 +12,7 @@ const MOUSE_WHEEL_SPEED = 0.0014;
 const PINCH_WHEEL_SPEED = 0.01;
 const TRACKPAD_IDLE_MS = 400;
 
-export function createMapControls({ camera, dom, surfaces = [dom], place, minDist, maxDist, clampTarget, onStart }) {
+export function createMapControls({ camera, dom, surfaces = [dom], place, minDist, maxDist, clampTarget, onStart, onMapTap }) {
   const view = { target: new THREE.Vector3(), dist: 1 };
   const goal = { target: new THREE.Vector3(), dist: 1 };
   let targetRate = FOLLOW_RATE;
@@ -73,6 +73,7 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
   // ---------- pointers: one drags, two pinch ----------
 
   const pointers = new Map();
+  let tap = null;
   let samples = []; // recent drag moves for the release glide: { t, dx, dz }
 
   function midpoint() {
@@ -87,6 +88,8 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
   function onDown(e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    tap = pointers.size === 1 && e.target === dom && e.button === 0
+      ? { x: e.clientX, y: e.clientY } : null;
     onStart();
     // grab the map where it is now: stop a glide still running
     if (targetRate === GLIDE_RATE) goal.target.copy(view.target);
@@ -99,6 +102,8 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
   window.addEventListener('pointermove', (e) => {
     const p = pointers.get(e.pointerId);
     if (!p) return;
+    // A drag that comes back to its starting point is still a drag.
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) >= 5) tap = null;
     const prev = { x: p.x, y: p.y };
     p.x = e.clientX;
     p.y = e.clientY;
@@ -122,6 +127,7 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
 
   function release(e) {
     if (!pointers.delete(e.pointerId)) return;
+    if (e.type === 'pointercancel') tap = null;
     if (pointers.size === 1) {
       // lifting one finger of a pinch: carry on dragging with the other, no glide yet
       samples = [];
@@ -148,6 +154,13 @@ export function createMapControls({ camera, dom, surfaces = [dom], place, minDis
   }
   window.addEventListener('pointerup', release);
   window.addEventListener('pointercancel', release);
+
+  // Wait for the native click. Inserting a card on pointerup can redirect
+  // the following touch-generated click to the thumbnail under the finger.
+  dom.addEventListener('click', (e) => {
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 5) onMapTap(e);
+    tap = null;
+  });
 
   // ---------- wheel: mouse wheel zooms, trackpad scroll pans, trackpad pinch zooms ----------
 

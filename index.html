@@ -7,26 +7,43 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2321303f'/%3E%3Cpath d='M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2zM9 4v14M15 6v14' fill='none' stroke='%23d3eeed' stroke-width='1.5'/%3E%3C/svg%3E">
 
 <!-- ?v= busts browser caches (Safari on iOS holds files long); bump it on every deploy -->
-<link rel="stylesheet" href="css/style.css?v=20261227j">
+<link rel="preload" href="assets/fonts/DepartureMono-Regular.woff2?v=8" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css?v=20261227s">
 </head>
 <body>
 
-<div id="splash">
-  <div class="splash-title">Fortune Note</div>
-  <div class="splash-divider">
-    <span></span>
-    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1l5 5-5 5-5-5z"/></svg>
-    <span></span>
-  </div>
-  <button id="btn-begin" class="btn btn-primary splash-btn">Начать путешествие</button>
-</div>
+<button id="splash" type="button" aria-label="Fortune Note — открыть карту">
+  <span class="splash-title">Fortune Note</span>
+  <span class="splash-hint">Нажмите в любом месте</span>
+</button>
+<script>
+  // Accept the first tap even while the map modules are still downloading.
+  document.getElementById('splash').addEventListener('click', function () {
+    this.disabled = true;
+    if (!this.classList.contains('ready')) this.querySelector('.splash-hint').textContent = 'Загрузка карты…';
+  }, { once: true });
+
+  const splashTitle = document.querySelector('.splash-title');
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches && splashTitle.animate) {
+    splashTitle.style.opacity = '0';
+    import('./js/splash.js?v=20261227s')
+      .then(({ reveal }) => reveal(splashTitle))
+      .catch(error => console.warn('Cannot animate title', error))
+      .finally(() => splashTitle.style.removeProperty('opacity'));
+  }
+</script>
 
 <div id="map"></div>
 <div id="markers" class="markers"></div>
-<div id="loc-popup" class="loc-popup" hidden>
+<div id="loc-popup" class="loc-popup" role="region" aria-labelledby="loc-name" hidden>
   <button class="loc-popup-close" aria-label="Закрыть"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
-  <div class="loc-popup-body"></div>
+  <div class="loc-popup-body loc-card"></div>
 </div>
+<dialog id="model-window" aria-label="Просмотр 3D-модели">
+  <button class="viewer-close" aria-label="Закрыть окно" autofocus>
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
+  </button>
+</dialog>
 <div id="map-placeholder" class="map-placeholder" role="status" hidden>Не удалось загрузить карту. Обновите страницу.</div>
 
 <div class="rail">
@@ -88,6 +105,6 @@
 }
 </script>
 <script src="js/map-config.js?v=20261227c"></script>
-<script type="module" src="js/app.js?v=20261227n"></script>
+<script type="module" src="js/app.js?v=20261227r"></script>
 </body>
 </html>

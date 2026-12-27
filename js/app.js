@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { hash, sculpt } from './sculpt.mjs?v=20261226b';
-import { createMapControls } from './map-controls.js?v=20261227n'; // bump ?v= with index.html so phones drop cached files
+import { createMapControls } from './map-controls.js?v=20261227q'; // bump ?v= with index.html so phones drop cached files
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
 const LAYER_TYPES = [
@@ -607,6 +607,11 @@ function initScene() {
     maxDist: () => maxDist,
     clampTarget: clampMapTarget,
     onStart: () => { tween = null; },
+    onMapTap: (event) => {
+      const entry = pickLandmark(event);
+      if (entry) showPopup(entry);
+      else closePopup();
+    },
   });
 
   const startDist = fitDistance();
@@ -620,15 +625,39 @@ function initScene() {
     renderer.setSize(container.clientWidth, container.clientHeight);
     maxDist = fitDistance() * 1.15;
     measureLabels();
+    if (openPopup?.loc.viewer) focusMarker(openPopup);
   });
 
-  // a click (not a drag) on empty map closes the card
-  let down = null;
-  renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
-  renderer.domElement.addEventListener('pointerup', (e) => {
-    if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) closePopup();
-    down = null;
+  renderer.domElement.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse') return;
+    renderer.domElement.style.cursor = !event.buttons && pickLandmark(event) ? 'pointer' : '';
   });
+}
+
+const landmarkRay = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+function pickLandmark(event) {
+  if (lowPoly?.clay.value) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.set(
+    (event.clientX - rect.left) / rect.width * 2 - 1,
+    1 - (event.clientY - rect.top) / rect.height * 2,
+  );
+  landmarkRay.setFromCamera(pointer, camera);
+  let nearest = null;
+  let distance = Infinity;
+  for (const entry of markers) {
+    const target = entry.landmark;
+    // Static world bounds reject misses before testing individual triangles.
+    if (!target?.model.visible || !landmarkRay.ray.intersectsBox(target.bounds)) continue;
+    const hit = landmarkRay.intersectObject(target.model, true)[0];
+    if (hit && hit.distance < distance) {
+      nearest = entry;
+      distance = hit.distance;
+    }
+  }
+  return nearest;
 }
 
 // distance at which the land (roughly 8.2 × 8.4 world units, plus room for the icon rail
@@ -677,15 +706,22 @@ function stepTween(now) {
 
 function popupHtml(loc) {
   const type = typeOf(loc.type);
+  const { viewer } = loc;
+  const thumbnail = viewer ? `
+    <button class="loc-viewer" aria-haspopup="dialog" aria-controls="model-window"
+            aria-label="Открыть 3D-модель — ${viewer.title}">
+      <img src="${viewer.preview}" alt="" width="640" height="640" draggable="false">
+    </button>` : '';
   const meta = [];
   // the region is worth a line only when it isn't the place itself
   if (loc.region && loc.region !== loc.name) meta.push(`<div><dt>Регион</dt><dd>${loc.region}</dd></div>`);
   if (loc.era) meta.push(`<div><dt>Эпоха</dt><dd>${loc.era}</dd></div>`);
   return `
-    <div class="loc-card">
-      <span class="badge">${type ? type.one : loc.type}</span>
-      <h3>${loc.name}</h3>
-      <p>${loc.description || ''}</p>
+    <span class="badge">${type ? iconSvg(type.icon, 16) : ''}${type ? type.one : loc.type}</span>
+    <h3 id="loc-name">${loc.name}</h3>
+    <div class="loc-scroll">
+      ${thumbnail}
+      ${(loc.description || '').split(/\n\n+/).map(text => `<p>${text}</p>`).join('')}
       ${meta.length ? `<dl class="loc-meta">${meta.join('')}</dl>` : ''}
     </div>
   `;
@@ -711,7 +747,18 @@ function focusMarker(entry, dist = cameraDistance()) {
   let z = entry.world.z;
   const { clientWidth: w, clientHeight: h } = renderer.domElement;
   const span = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-  if (mobileQuery.matches) {
+  if (entry.loc.viewer) {
+    const card = document.getElementById('loc-popup').getBoundingClientRect();
+    if (card.width > w * .75) {
+      // Project the base just above the sheet, allowing for the camera's tilt.
+      const tilt = tiltFor(dist);
+      const offset = (.5 - card.top / h + .06) * span;
+      z += dist * offset / (Math.cos(tilt) - offset * Math.sin(tilt));
+    } else {
+      const left = mobileQuery.matches ? 0 : document.querySelector('.rail').getBoundingClientRect().right;
+      x += (w - card.left - left) / 2 * dist * span / h;
+    }
+  } else if (mobileQuery.matches) {
     // If the pan limit leaves the place under the sheet, use search zoom.
     const target = entry.world.clone();
     target.z += .22 * dist * span;
@@ -725,14 +772,18 @@ function focusMarker(entry, dist = cameraDistance()) {
   flyTo(x, z, dist);
 }
 
-function showPopup(entry) {
-  // one floating surface at a time: the card replaces search, and on phones the layers sheet too
-  const compact = mobileQuery.matches || (entry.hasModel && renderer.domElement.clientWidth < 960);
+function showPopup(entry, searchDistance) {
+  const compact = mobileQuery.matches || entry.loc.viewer || (entry.hasModel && renderer.domElement.clientWidth < 960);
   if (isOpen('search-overlay') || (compact && isOpen('layers-panel'))) setPanel(null);
   openPopup = entry;
   const popup = document.getElementById('loc-popup');
+  popup.classList.toggle('has-viewer', !!entry.loc.viewer);
+  popup.style.transform = '';
   popup.querySelector('.loc-popup-body').innerHTML = popupHtml(entry.loc);
   popup.hidden = false;
+  if (searchDistance || mobileQuery.matches || entry.hasModel || entry.loc.viewer) {
+    focusMarker(entry, searchDistance);
+  }
 }
 
 function closePopup() {
@@ -765,7 +816,6 @@ function renderLocations(locations) {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       if (entry.down && Math.hypot(e.clientX - entry.down[0], e.clientY - entry.down[1]) > 6) return;
-      if (mobileQuery.matches || entry.hasModel) focusMarker(entry);
       showPopup(entry);
     });
     container.appendChild(el);
@@ -774,7 +824,7 @@ function renderLocations(locations) {
       // The landmark lives in the terrain scene independently of the marker layer.
       const { src, diameter } = loc.terrainModel;
       const width = diameter * (continents ?? heightmap).worldSize / MAP_CONFIG.width;
-      import('./terrain-model.js?v=20261227c')
+      import('./terrain-model.js?v=20261227q')
         .then(({ addTerrainModel }) => addTerrainModel({
           src, width, x: wx, z: wz, ground: heightAt(wx, wz),
           scene, renderer, sun, chunks, shared, painted, lowPoly, legacy: preview,
@@ -843,7 +893,9 @@ function updateOverlays(dt) {
   markers.forEach((m) => {
     projected.copy(m.landmark?.peak || m.world).project(camera);
     // hidden markers stay in the DOM and fade out in place
-    if (hiddenTypes.has(m.loc.type) || projected.z >= 1) {
+    const hidden = hiddenTypes.has(m.loc.type);
+    // A visible terrain model can still anchor its card with its icon layer off.
+    if ((hidden && !(m === openPopup && m.landmark)) || projected.z >= 1) {
       m.box = null;
       stepFades(m, false, false, dt);
       return;
@@ -857,7 +909,8 @@ function updateOverlays(dt) {
       ? m.layoutModel(width, tilt)
       : { top: size / 2, bottom: size / 2 };
     m.box = { l: x - width / 2, r: x + width / 2, t: y - top, b: y + bottom };
-    shown.push({ m, x, z: projected.z });
+    if (hidden) stepFades(m, false, false, dt);
+    else shown.push({ m, x, z: projected.z });
   });
 
   // the open card's marker first, then the more important places; a marker that would
@@ -891,14 +944,14 @@ function updateOverlays(dt) {
 
   if (openPopup) {
     const popup = document.getElementById('loc-popup');
-    if (hiddenTypes.has(openPopup.loc.type)) {
+    if (hiddenTypes.has(openPopup.loc.type) && !openPopup.landmark) {
       closePopup();
       return;
     }
     popup.hidden = !mobileQuery.matches && !openPopup.box;
     if (popup.hidden) return;
-    // on phones the card is a bottom sheet laid out by CSS
-    if (mobileQuery.matches) {
+    // Viewer cards and mobile bottom sheets have a stable position set by CSS.
+    if (mobileQuery.matches || openPopup.loc.viewer) {
       popup.style.transform = '';
       return;
     }
@@ -937,7 +990,26 @@ function updateOverlays(dt) {
   }
 }
 
+const modelWindow = document.getElementById('model-window');
 let lastFrame = 0;
+let mapFrame;
+
+function openModelWindow(viewer) {
+  if (modelWindow.open) return;
+  // Only the active viewer owns a 3D scene. Removing the frame also drops
+  // its model modules, event listeners and animation state.
+  const frame = document.createElement('iframe');
+  frame.title = viewer.title;
+  frame.src = viewer.href;
+  modelWindow.append(frame);
+  modelWindow.showModal();
+  cancelAnimationFrame(mapFrame);
+  modelWindow.addEventListener('close', () => {
+    frame.remove();
+    lastFrame = 0;
+    mapFrame = requestAnimationFrame(animate);
+  }, { once: true });
+}
 
 function animate(now) {
   const dt = lastFrame ? Math.min((now - lastFrame) / 1000, 0.1) : 0;
@@ -949,7 +1021,7 @@ function animate(now) {
   if (continents) continents.draw(cameraDistance(), openPopup, dt);
   else renderer.render(scene, camera);
   updateOverlays(dt);
-  requestAnimationFrame(animate);
+  mapFrame = requestAnimationFrame(animate);
 }
 
 // ---------- UI ----------
@@ -976,7 +1048,7 @@ function buildLayerRows() {
 
 function setPanel(panel) {
   // search lands on the card's spot, and on phones every panel shares the bottom with it
-  if (panel === 'search' || (panel && mobileQuery.matches)) closePopup();
+  if (panel === 'search' || (panel && (mobileQuery.matches || openPopup?.loc.viewer))) closePopup();
   document.getElementById('search-overlay').classList.toggle('open', panel === 'search');
   document.getElementById('layers-panel').classList.toggle('open', panel === 'layers');
   document.getElementById('btn-search').classList.toggle('active', panel === 'search');
@@ -1008,8 +1080,7 @@ function initSearch() {
         results.innerHTML = '';
         input.value = '';
         setPanel(null);
-        focusMarker(entry, Math.min(cameraDistance(), 4));
-        showPopup(entry);
+        showPopup(entry, Math.min(cameraDistance(), 4));
       });
       results.appendChild(item);
     });
@@ -1020,21 +1091,6 @@ function initSearch() {
       results.innerHTML = '';
     }
   });
-}
-
-function initSplash() {
-  const button = document.getElementById('btn-begin');
-  const enter = () => document.getElementById('splash').classList.add('hidden');
-  let ready = false;
-  button.addEventListener('click', () => {
-    if (ready) return enter();
-    button.disabled = true;
-    button.textContent = 'Загрузка карты…';
-  });
-  return () => {
-    ready = true;
-    if (button.disabled) enter();
-  };
 }
 
 function initControls() {
@@ -1055,6 +1111,18 @@ function initControls() {
     else document.documentElement.requestFullscreen();
   });
   document.querySelector('.loc-popup-close').addEventListener('click', closePopup);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && openPopup && !modelWindow.open) closePopup();
+  });
+  document.querySelector('.loc-popup-body').addEventListener('click', (event) => {
+    if (event.target.closest('.loc-viewer') && openPopup?.loc.viewer) {
+      openModelWindow(openPopup.loc.viewer);
+    }
+  });
+  modelWindow.querySelector('.viewer-close').addEventListener('click', () => modelWindow.close());
+  modelWindow.addEventListener('click', (event) => {
+    if (event.target === modelWindow) modelWindow.close();
+  });
 
   setPanel(null);
 }
@@ -1098,7 +1166,6 @@ async function initTerrainPreview() {
 
 async function main() {
   buildLayerRows();
-  const ready = initSplash();
   initControls();
   initSearch();
   const locations = fetch('data/locations.json', { cache: 'no-cache' })
@@ -1120,7 +1187,7 @@ async function main() {
     renderLocations(await locations);
     requestAnimationFrame(now => {
       animate(now);
-      ready();
+      document.getElementById('splash').classList.add('ready');
     });
   } catch (err) {
     console.error(err);

@@ -92,7 +92,10 @@ export async function addTerrainModel({ src, width, x, z, ground, scene, rendere
     if (legacy) child.material.onBeforeCompile = (shader) => gradeCity(shader, shared);
   });
   scene.add(city);
+  city.updateMatrixWorld(true);
   const landmark = {
+    model: city,
+    bounds: bounds.clone().applyMatrix4(city.matrixWorld),
     peak: new THREE.Vector3(x, city.position.y + bounds.max.y * scale, z),
     right: new THREE.Vector3(x + width / 2, ground + width * 0.1, z),
   };

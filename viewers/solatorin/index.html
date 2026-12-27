@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Солаторин · Семь башен — Fortune Note</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../../css/style.css?v=20261227p">
+  <link rel="stylesheet" href="../viewer.css?v=2">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "../../assets/vendor/three-0.169.0/three.module.min.js",
+        "three/addons/": "../../assets/vendor/three-0.169.0/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main aria-label="3D-модель Центрального района">
+    <div id="status" role="status">Загрузка модели…</div>
+  </main>
+  <a class="viewer-close" href="../../" aria-label="Закрыть окно" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
+  </a>
+  <aside id="list" aria-label="Выбрать объект"></aside>
+  <label class="picker">
+    <select aria-label="Выбрать объект"></select>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </label>
+  <footer class="hud">
+    <button id="overview" aria-label="Обзор">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M7 12l5-5 5 5-5 5z"/></svg>
+    </button>
+    <button id="detail" aria-label="Детали">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m15.5 15.5 6 6M7 10.5h7m-3.5-3.5v7"/></svg>
+    </button>
+    <button id="spin" aria-label="Вращение" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6m6-1a8.3 8.3 0 1 0-.5 6"/></svg>
+    </button>
+  </footer>
+  <script type="module">
+    const standalone = window === window.parent;
+    const close = document.querySelector('.viewer-close');
+    close.hidden = !standalone;
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      if (standalone) close.click();
+      else window.frameElement.closest('dialog').close();
+    });
+    try {
+      const [{ inspect }, { makeSolatorin, names }] = await Promise.all([
+        import('../viewer.js?v=2'), import('./model.js')
+      ]);
+      inspect(makeSolatorin(), names, [
+        // Target (x, y, z), vertical span, elevation and yaw for each detail view.
+        [0, 2.21, 2.37, 5.25, .098, .061],
+        [0, 5.04, .28, 2.89, .083, -.119],
+        [0, 3.5, .52, 3.47, .038, .102],
+        [0, 2.12, .58, 2.1, .048, .08],
+        [0, 7.99, 0, 3.25, .059, .127],
+        [0, 3.17, .23, 2.73, .088, -.13],
+        [0, 1.39, .47, 3.11, .061, .126],
+        [0, 3.18, .53, 2.95, .055, .097]
+      ]);
+      document.querySelector('#status').remove();
+    } catch (error) {
+      console.error(error);
+      document.querySelector('#status').textContent = 'Не удалось открыть модель. Проверьте поддержку WebGL 2 и обновите страницу.';
+    }
+  </script>
+</body>
+</html>
