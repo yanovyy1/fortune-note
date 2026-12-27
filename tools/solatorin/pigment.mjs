@@ -1,3 +1,4 @@
+import {inlet} from './inlet.mjs';
 import {southPaint} from './south.mjs';
 import {travertine,turquoise} from './iisai.mjs';
 import {heights,floor,sample} from './relief.mjs';
@@ -30,7 +31,9 @@ function ground(u,v,i,j){
   const slope=Math.hypot(r-l,b0-t)/1.48;
   const edge=clamp(4*h-l-r-t-b0,-1,1);
   const rockiness=slope+.19*brush+.13*strokes+.08*n(x,z,4);
-  const sand=beach(x,z),dist=d+brush*1.07+n(x,z,3)*.6;
+  const bay=inlet(x,z,d);
+  const sand=beach(x,z)*(1-smooth(.08,.72,bay?.ridge??0));
+  const dist=d+brush*1.07+n(x,z,3)*.6;
   const rim=1-smooth(.72,2.05,dist/(1.36+sand*3.7));
   c=blend(c,[202,173,117],rim*(.57+.43*sand));
   c=blend(c,blend([116,107,99],[247,216,169],sand),
@@ -47,24 +50,36 @@ function ground(u,v,i,j){
   const wet=sand*(1-smooth(.5,2.4,dist));
   c=blend(c,[191,151,108],wet*.72);
   c=blend(c,ochre,outcrop*(1-sand*(1-smooth(6,10,d)))*(1-.55*rim*(1-smooth(.25,.65,slope))));
-  if(h>26 && x>160 && x<320 && z>368 && z<624){
-    const white=snow(x,z,brush)*(1-smooth(.38,.95,rockiness))*smooth(26,30,h);
-    c=blend(c,[246,245,239],white);
-  }
   const scrape=smooth(.15,.23,brush+.25*strokes);
   const lip=smooth(.3,1.3,4*h-l-r-t-b0)*smooth(.04,.21,brush+.25*palette);
   const knife=1+.14*lip+.12*brush+.147*grain+.053*n(a,b,7)+.03*Math.sign(brush)
     +.049*scrape+.054*strokes+.17*edge+.086*fleck+.05*(palette-.5)+.048*pigment;
+  if(h>24 && x>160 && x<320 && z>398 && z<624)
+    return snow(c,x,z,h,slope,brush,knife);
   return tint(southPaint(travertine(c,x,z),x,z),knife);
 }
 
-function snow(x,z,br){
-  const a=x+br*6+4*n(x,z,7),b=z+br*5+5*n(z,x,10);
-  const shape=Math.min(spot(a,b,235,515,30,17),spot(a,b,253,508,21,24),
-    spot(a,b,245,488,14,16),spot(a,b,266,442,12,16),spot(a,b,276,425,8,7),
-    spot(a,b,289,412,4,6),spot(a,b,226,541,10,16),spot(a,b,237,581,12,6),
-    spot(a,b,220,590,7,3),spot(a,b,213,595,4,2));
-  return 1-smooth(.91,1.014,shape+br*.45+n(x,z,3)*.16);
+function snow(base,x,z,h,slope,brush,knife){
+  // A hollow collects snow even below the crest. Exposed rims lose it
+  // over several map units, before the faces become too steep to hold it.
+  const hollow=(sample(heights,x-5,z)+sample(heights,x+5,z)
+    +sample(heights,x,z-5)+sample(heights,x,z+5))*.25-h;
+  const shelter=clamp(hollow/2,-1,1);
+  const up=1/Math.hypot(1,slope);
+  const alpine=smooth(24,32,h);
+  const high=smooth(30,53,h);
+  // Wind combs the snow into long folds along the range, broken by
+  // shorter streaks where the underlying stone shows through.
+  const u=.81*x-.59*z,v=.59*x+.81*z+5*n(x,z,10)+1.3*n(z,x,4);
+  const drift=n(u,v*2.7,15)+.48*n(u,v*3.6,6)+.55*brush;
+  const seam=v+.23*h+2.6*n(u,v,6)+1.25*n(x,z,2.1);
+  const ribs=n(u,seam*3,5)+.46*n(u,seam*3.5,2.6);
+  const depth=.38*high+.36*shelter+.83*drift+.5*ribs+.95*(up-.8);
+  const cover=alpine*smooth(-.19,.16,depth)*smooth(.24,.71,up+.19*ribs);
+  const stone=blend(base,[86,99,118],alpine*(.25+.28*high));
+  const frost=.56*smooth(-.2,.88,depth)+.44*smooth(.28,.48,depth);
+  const ice=blend([147,174,201],[227,236,240],frost);
+  return blend(tint(stone,knife),tint(ice,mix(1,knife,.47)),cover);
 }
 export const textures=()=>Promise.all([paint(1536,3072,ground,93),paint(512,512,rock,91),
   relief(),paint(512,512,turquoise,93)]);

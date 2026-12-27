@@ -1,3 +1,4 @@
+import {inlet} from './inlet.mjs';
 import {southHeight} from './south.mjs';
 import {hash,sstep as smooth,clamp} from '../../js/sculpt.mjs';
 import {x0,z0,width,depth,land,beach,shore,n,mix,preserveCity} from './geography.mjs';
@@ -112,5 +113,7 @@ for(const [cx,cz,w,l,heading,level,driftX,driftZ,reach] of peaks){
 }
 for(let k=0;k<len;k++)if(dist[k]>=0){
   const x=x0+k%W/res,z=z0+Math.floor(k/W)/res;
+  const bay=inlet(x,z,dist[k]);
+  if(bay)heights[k]=union(heights[k],bay.height,1.3);
   heights[k]=preserveCity(x,z,dist[k],southHeight(x,z,heights[k],dist[k]));
 }

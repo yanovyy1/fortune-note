@@ -1,3 +1,4 @@
+export {stoneScale} from './inlet.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ROOT } from '../map-source.mjs';

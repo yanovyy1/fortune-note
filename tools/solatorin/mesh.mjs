@@ -2,7 +2,7 @@ import Delaunator from 'delaunator';
 import { Vector3 } from 'three';
 import { hash } from '../../js/sculpt.mjs';
 
-export function mesh({shore,beach,n,land,preserveCity,x0,z0,width,depth},
+export function mesh({shore,beach,stoneScale,n,land,preserveCity,x0,z0,width,depth},
   {heights,sample,res,W}, detail, tolerance=.31, outcrops=[]){
   const terrain=[], stone=[];
   const point=(x,y,z)=>new Vector3(x,y,z);
@@ -103,7 +103,8 @@ export function mesh({shore,beach,n,land,preserveCity,x0,z0,width,depth},
       const x=p.x+u*Math.cos(a)+v*Math.sin(a),z=p.z+u*Math.sin(a)-v*Math.cos(a);
       const size=i===1?r:r*(.29+.48*hash(i,p.x))*(i===3?.67:1);
       const h=Math.max(0,sample(heights,x,z))*.75+size*(.31+.3*hash(p.x,p.z+i));
-      pebble(x,z,size,a+.35*(random()-.5),h);
+      const scale=stoneScale?.(x,z)??1;
+      pebble(x,z,size*scale,a+.35*(random()-.5),h*scale);
     }
   }
   for(const block of outcrops)pebble(...block);
