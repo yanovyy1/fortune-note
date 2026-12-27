@@ -915,7 +915,7 @@ function initControls() {
   });
   document.querySelector('.loc-popup-close').addEventListener('click', closePopup);
 
-  setPanel(mobileQuery.matches ? null : 'layers');
+  setPanel(null);
 }
 
 async function main() {
