@@ -2,10 +2,10 @@ import * as THREE from 'three';
 
 // A separate upper ellipsoid keeps the shield out of landmark picking,
 // shadow maps and the ocean's cached reflection and seabed passes.
-export function createForceField(scene, camera, bounds) {
+export function createForceField(scene, camera, { bounds, towers }) {
   const size = bounds.getSize(new THREE.Vector3());
-  const radius = Math.max(size.x, size.z) * .57;
-  const height = size.y * 1.055;
+  const radius = Math.max(size.x, size.z) * .66;
+  const height = size.y * 1.14;
   const palette = getComputedStyle(document.documentElement);
   const color = key => new THREE.Color(palette.getPropertyValue(key).trim());
   const uniforms = {
@@ -118,12 +118,23 @@ export function createForceField(scene, camera, bounds) {
   const ray = new THREE.Ray();
   const sphere = new THREE.Sphere(new THREE.Vector3(), 1);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let linger = 0;
 
-  function aim(worldRay) {
+  function aim(worldRay, hit) {
+    towers.aim(hit);
     ray.copy(worldRay).applyMatrix4(inverse).intersectSphere(sphere, uniforms.focusPoint.value);
   }
 
   function update(hover, dt) {
+    // Cross narrow gaps between roofs without starting a closing wave.
+    if (reduced.matches) linger = 0;
+    else if (hover) linger = .10;
+    else if (linger > 0) {
+      linger -= dt;
+      if (linger > 0) hover = true;
+      else dt = -linger;
+    }
+    towers.update(hover, dt, reduced.matches);
     if (!hover && !dome.visible) return;
     const { strength, focusPoint, trail, origin, reveal, lastContact, retreat } = uniforms;
     if (!dome.visible) {
@@ -156,6 +167,6 @@ export function createForceField(scene, camera, bounds) {
   return {
     aim, update,
     // Reserve room above the spire as the field appears.
-    get labelLift() { return dome.visible ? size.y * .18 * uniforms.strength.value : 0; },
+    get labelLift() { return dome.visible ? size.y * .24 * uniforms.strength.value : 0; },
   };
 }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { hash, sculpt } from './sculpt.mjs?v=20261226b';
 import { createMapControls } from './map-controls.js?v=20261227q'; // bump ?v= with index.html so phones drop cached files
-import { createForceField } from './force-field.js?v=20261227w';
+import { createForceField } from './force-field.js?v=20261229e';
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
 const LAYER_TYPES = [
@@ -609,7 +609,7 @@ function initScene() {
     clampTarget: clampMapTarget,
     onStart: () => { tween = null; },
     onMapTap: (event) => {
-      const entry = pickLandmark(event);
+      const entry = pickLandmark(event)?.entry;
       if (entry) showPopup(entry);
       else closePopup();
     },
@@ -660,8 +660,9 @@ function clearHover() {
 function updateHover(dt) {
   // Recheck a stationary cursor when the camera glides or zooms beneath it.
   if (hoverPosition && (hoverDirty || !hoverCamera.equals(camera.matrixWorld))) {
-    hovered = pickLandmark(hoverPosition);
-    hovered?.field?.aim(landmarkRay.ray);
+    const picked = pickLandmark(hoverPosition);
+    hovered = picked?.entry;
+    hovered?.field?.aim(landmarkRay.ray, picked.hit);
     renderer.domElement.style.cursor = hovered ? 'pointer' : '';
     hoverCamera.copy(camera.matrixWorld);
     hoverDirty = false;
@@ -682,10 +683,10 @@ function pickLandmark(event) {
   for (const entry of markers) {
     const target = entry.landmark;
     // Static world bounds reject misses before testing individual triangles.
-    if (!target?.model.visible || !landmarkRay.ray.intersectsBox(target.bounds)) continue;
+    if (!target?.model.visible || !landmarkRay.ray.intersectsBox(target.pickBounds)) continue;
     const hit = landmarkRay.intersectObject(target.model, true)[0];
     if (hit && hit.distance < distance) {
-      nearest = entry;
+      nearest = { entry, hit };
       distance = hit.distance;
     }
   }
@@ -854,16 +855,16 @@ function renderLocations(locations) {
     markers.push(entry);
     if (loc.terrainModel) {
       // The landmark lives in the terrain scene independently of the marker layer.
-      const { src, diameter } = loc.terrainModel;
+      const { src, diameter, forceField } = loc.terrainModel;
       const width = diameter * (continents ?? heightmap).worldSize / MAP_CONFIG.width;
-      import('./terrain-model.js?v=20261228a')
+      import('./terrain-model.js?v=20261229e')
         .then(({ addTerrainModel }) => addTerrainModel({
-          src, width, x: wx, z: wz, ground: heightAt(wx, wz),
+          src, forceField, width, x: wx, z: wz, ground: heightAt(wx, wz),
           scene, renderer, sun, chunks, shared, painted, lowPoly, legacy: preview,
         }))
         .then((landmark) => {
           entry.landmark = landmark;
-          if (loc.terrainModel.forceField) entry.field = createForceField(scene, camera, landmark.bounds);
+          if (forceField) entry.field = createForceField(scene, camera, landmark);
           hoverDirty = true;
         })
         .catch((err) => console.warn(`Cannot load terrain model for ${loc.name}`, err));

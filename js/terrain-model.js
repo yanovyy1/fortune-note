@@ -1,25 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-
-// The city is a static landmark. Its eight tiers share the same five
-// materials, so batch their parts once in model space before placement.
-function batchCity(root) {
-  const groups = new Map();
-  root.updateMatrixWorld(true);
-  root.traverse(part => {
-    if (!part.isMesh) return;
-    if (!groups.has(part.material)) groups.set(part.material, []);
-    groups.get(part.material).push(part.geometry.clone().applyMatrix4(part.matrixWorld));
-  });
-  const result = new THREE.Group();
-  for (const [material, geometries] of groups) {
-    const merged = mergeGeometries(geometries);
-    if (!merged) return root;
-    result.add(new THREE.Mesh(merged, material));
-  }
-  return result;
-}
+import { createTowers, lightTowers } from './towers.js?v=20261229e';
 
 // Match the cool shadows and warm, muted highlights of tools/bake-map.mjs.
 // Grade only the GLB, leaving the water and the painted terrain untouched.
@@ -77,28 +58,35 @@ function addGroundShadows(scene, chunks, x, z, radius) {
   }
 }
 
-export async function addTerrainModel({ src, width, x, z, ground, scene, renderer, sun, chunks, shared, painted, lowPoly, legacy }) {
+export async function addTerrainModel({ src, forceField, width, x, z, ground, scene, renderer, sun, chunks, shared, painted, lowPoly, legacy }) {
   const { scene: model } = await new GLTFLoader().loadAsync(src);
-  const city = legacy ? model : batchCity(model);
-  const bounds = new THREE.Box3().setFromObject(city, true);
+  const bounds = new THREE.Box3().setFromObject(model, true);
   const size = bounds.getSize(new THREE.Vector3());
   const center = bounds.getCenter(new THREE.Vector3());
-  const scale = width / Math.max(size.x, size.z);
+  const diameter = Math.max(size.x, size.z);
+  const towers = forceField ? createTowers(model, diameter) : null;
+  const city = towers?.model ?? model;
+  const scale = width / diameter;
   city.scale.setScalar(scale);
   city.position.set(x - center.x * scale, ground - bounds.min.y * scale, z - center.z * scale);
   city.traverse((child) => {
     if (!child.isMesh) return;
     child.castShadow = child.receiveShadow = true;
-    if (legacy) child.material.onBeforeCompile = (shader) => gradeCity(shader, shared);
+    child.material.onBeforeCompile = (shader) => {
+      if (legacy) gradeCity(shader, shared);
+      if (towers) lightTowers(shader);
+    };
   });
   scene.add(city);
   city.updateMatrixWorld(true);
   const landmark = {
-    model: city,
+    model: city, towers,
     bounds: bounds.clone().applyMatrix4(city.matrixWorld),
     peak: new THREE.Vector3(x, city.position.y + bounds.max.y * scale, z),
     right: new THREE.Vector3(x + width / 2, ground + width * 0.1, z),
   };
+  // Include the lifted spire in picking without resizing the field.
+  landmark.pickBounds = landmark.bounds.clone().expandByScalar(towers ? width * .14 : 0);
   if (!legacy) {
     renderer.shadowMap.needsUpdate = true;
     return landmark;
@@ -108,7 +96,7 @@ export async function addTerrainModel({ src, width, x, z, ground, scene, rendere
     addGroundShadows(lowPoly.mesh, [{ cx: x, cz: z, half: 0, geometry: lowPoly.mesh.geometry }], x, z, width / 2);
   }
 
-  // The landmark and sun never move, so render the depth map just once.
+  // Bake the shadow of the resting city once, as on the main map.
   sun.position.sub(sun.target.position);
   sun.target.position.set(x, ground, z);
   sun.position.add(sun.target.position);
