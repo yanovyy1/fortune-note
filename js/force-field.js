@@ -25,6 +25,11 @@ export function createForceField(scene, camera, { bounds, towers }) {
     uniforms,
     transparent: true,
     depthWrite: false,
+    // Screen: add light in proportion to the headroom in each color channel.
+    premultipliedAlpha: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcColorFactor,
     vertexShader: `
       varying vec3 localPoint, eye, surfaceNormal;
       void main() {
@@ -90,13 +95,14 @@ export function createForceField(scene, camera, { bounds, towers }) {
         if (retreat > 0.) coverage *= veil(p, lastContact, scale, 1. - retreat);
         float grid = lattice(p);
         float edge = min(1., rim + base);
-        // Only the cursor spot can exceed 10% opacity, including at the rim.
+        // Keep the lattice visible through the soft cursor highlight.
         float ambient = min(.10, .015 + .14 * edge + .055 * grid);
-        float alpha = mix(ambient, .35, glow);
+        float alpha = ambient + .085 * glow;
         vec3 tint = mix(blue, aqua, min(1., .22 + glow + edge));
         tint = mix(tint, light, min(1., edge * .72 + grid * (.2 + .55 * glow)));
         gl_FragColor = vec4(tint, alpha * strength * coverage);
         #include <colorspace_fragment>
+        #include <premultiplied_alpha_fragment>
       }
     `,
   });

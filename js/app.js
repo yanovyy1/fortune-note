@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { hash, sculpt } from './sculpt.mjs?v=20261226b';
 import { createMapControls } from './map-controls.js?v=20261227q'; // bump ?v= with index.html so phones drop cached files
-import { createForceField } from './force-field.js?v=20261229e';
+import { createForceField } from './force-field.js?v=20261229h';
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
 const LAYER_TYPES = [
