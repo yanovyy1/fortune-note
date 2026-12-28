@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { createDepthOfField } from './depth-of-field.js?v=20261227n';
+import { createDepthOfField } from './depth-of-field.js?v=20261229g';
 import { createOuterFog } from './outer-fog.js?v=20261227m';
 import { ocean } from './ocean.js?v=20261227m';
 
@@ -89,6 +89,7 @@ export async function loadContinents(scene, renderer, camera, clouds) {
   }
   const fog = createOuterFog(camera, worldSize, sea);
   const render = createDepthOfField(renderer, camera, fog, clouds);
+  const landmarkFocus = new THREE.Sphere();
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   function draw(distance, selection, dt) {
     water.capture();
@@ -96,7 +97,7 @@ export async function loadContinents(scene, renderer, camera, clouds) {
       water.advance(dt);
       fog.advance(dt);
     }
-    render(scene, distance, selection, dt);
+    render(scene, distance, selection, dt, landmarkFocus);
   }
-  return { worldSize, heightAt, draw };
+  return { worldSize, heightAt, draw, landmarkFocus };
 }

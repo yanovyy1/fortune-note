@@ -17,6 +17,8 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
     depth: { value: buffer.depthTexture },
     pixel: { value: new THREE.Vector2() },
     clip: { value: new THREE.Vector2(camera.near, camera.far) },
+    viewSlope: { value: new THREE.Vector2() },
+    sharpSphere: { value: new THREE.Vector4(0, 0, 0, 0) },
     focus: { value: 0 },
     aperture: { value: 0 },
   };
@@ -37,7 +39,8 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
     fragmentShader: `
       varying vec2 vUv;
       uniform sampler2D image, depth;
-      uniform vec2 pixel, clip;
+      uniform vec2 pixel, clip, viewSlope;
+      uniform vec4 sharpSphere;
       uniform float focus, aperture;
       ${fog?.fragment ?? ''}
       ${clouds?.fragment ?? ''}
@@ -45,13 +48,26 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
       // Signed diameter on a perspective camera is linear in inverse distance.
       float defocus(vec2 uv) {
         float invDist = mix(1. / clip.x, 1. / clip.y, texture2D(depth, uv).r);
-        return 1. - focus * invDist;
+        float blur = 1. - focus * invDist;
+        // Keep the entire landmark sharp wherever it projects. Work in
+        // view space scaled by inverse depth so distant scenery behind it
+        // still blurs. The same test rejects sharp samples in the blur disk.
+        float r = sharpSphere.w * invDist;
+        float dz = -1. - sharpSphere.z * invDist;
+        if (abs(dz) < 2. * r) {
+          vec2 delta = (uv * 2. - 1.) * viewSlope - sharpSphere.xy * invDist;
+          blur *= smoothstep(r * r, 4. * r * r, dot(delta, delta) + dz * dz);
+        }
+        return blur;
       }
       vec4 photograph() {
         vec4 color = texture2D(image, vUv);
-        if (aperture == 0.) return color;
+        // Keep the middle 56% clear. Fade in the full depth-dependent
+        // blur only towards the top and bottom, even on steep terrain.
+        float edge = smoothstep(.28, .47, abs(vUv.y - .5));
+        if (aperture == 0. || edge == 0.) return color;
         float center = defocus(vUv);
-        float radius = min(9., aperture * (abs(center) - .055));
+        float radius = edge * min(9., aperture * (abs(center) - .055));
         if (radius < .45) return color;
 
         // A golden-angle disk. Reject sharp silhouettes when gathering
@@ -87,10 +103,19 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
   })));
 
   let offset = 0;
-  return function render(scene, distance, selection, dt) {
+  return function render(scene, distance, selection, dt, landmark) {
     renderer.getDrawingBufferSize(size);
     buffer.setSize(size.x, size.y);
     uniforms.pixel.value.set(1 / size.x, 1 / size.y);
+    const sphere = uniforms.sharpSphere.value;
+    if (landmark && !landmark.isEmpty()) {
+      const projection = camera.projectionMatrixInverse.elements;
+      uniforms.viewSlope.value.set(projection[0], projection[5]);
+      point.copy(landmark.center).applyMatrix4(camera.matrixWorldInverse);
+      sphere.set(point.x, point.y, point.z, landmark.radius);
+    } else {
+      sphere.w = 0;
+    }
 
     // Follow the selected location even when its card shifts it off centre.
     // Damp only the offset so the focus tracks the camera throughout a zoom.
@@ -107,7 +132,7 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
     }
     offset = THREE.MathUtils.damp(offset, target, 9, dt);
     uniforms.focus.value = distance + offset;
-    const close = 1 - THREE.MathUtils.smoothstep(distance, 2, 8);
+    const close = 1 - THREE.MathUtils.smoothstep(distance, 4, 10);
     uniforms.aperture.value = close * Math.min(size.y * .022, 30);
 
     renderer.setRenderTarget(buffer);

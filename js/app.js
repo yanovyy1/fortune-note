@@ -864,6 +864,7 @@ function renderLocations(locations) {
         }))
         .then((landmark) => {
           entry.landmark = landmark;
+          if (continents) landmark.bounds.getBoundingSphere(continents.landmarkFocus);
           if (forceField) entry.field = createForceField(scene, camera, landmark);
           hoverDirty = true;
         })
@@ -1221,7 +1222,7 @@ async function main() {
       await initTerrainPreview();
       buildPreviewClouds(heightmap.worldSize);
     } else {
-      const { loadContinents } = await import('./continents.js?v=20261227n');
+      const { loadContinents } = await import('./continents.js?v=20261229g');
       continents = await loadContinents(scene, renderer, camera, clouds);
     }
     renderLocations(await locations);
