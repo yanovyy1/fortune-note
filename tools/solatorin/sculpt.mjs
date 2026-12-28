@@ -9,6 +9,15 @@ const {shore}=geography;
 const {heights,sample}=relief;
 const point=(x,y,z)=>new Vector3(x,y,z);
 export const {terrain,stone}=mesh(geography,relief,pts=>{
+  // Keep triangles from bridging the flat plinth and the surrounding slope.
+  const {capital}=geography;
+  const radius=capital.terrainModel.diameter/2+.5;
+  for(let i=0;i<64;i++){
+    const a=i*Math.PI/32,x=capital.x+radius*Math.cos(a),z=capital.y+radius*Math.sin(a);
+    const p=point(x,sample(heights,x,z),z);
+    p.d=shore(x,z);
+    pts.push(p);
+  }
   // Preserve the steps of the sinkhole and the shallow worn tread.
   for(const site of [temple,trail]){
     for(let x=site.x-37;x<=site.x+18;x+=.5)for(let z=site.y-64;z<=site.y+18;z+=.5){

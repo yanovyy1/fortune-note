@@ -12,6 +12,9 @@ import { terrain, stone } from './sculpt.mjs';
 // Measure the ground/water intersections before quantization, excluding
 // detached rocks. The shoreline is sampled from the SVG at 4x resolution.
 const errors=[];
+const radius=capital.terrainModel.diameter/2;
+const fromCapital=p=>Math.hypot(p.x-capital.x,p.z-capital.y);
+let clearance=Infinity;
 const edges=new Map(),vertices=new Map();
 function id(v){
   if(!vertices.has(v))vertices.set(v,vertices.size);
@@ -23,13 +26,14 @@ for(const tri of terrain){
   for(let i=0;i<3;i++){
     const u=tri[i],v=tri[(i+1)%3];
     assert(Number.isFinite(u.y));
-    if(u.d>3 && Math.hypot(u.x-capital.x,u.z-capital.y)<capital.terrainModel.diameter/2)
+    if(fromCapital(u)<radius)
       assert(Math.abs(u.y-5.1)<.01,'Uneven capital shelf');
     // Count undirected edges. Only underwater borders may be open.
     const key=Math.min(id(u),id(v))*1e6+Math.max(id(u),id(v));
     if(u.y>0||v.y>0)edges.set(key,(edges.get(key)??0)+1);
     if(u.y<0 && v.y>=0){
       const p=u.clone().lerp(v,-u.y/(v.y-u.y));
+      clearance=Math.min(clearance,fromCapital(p)-radius);
       errors.push(Math.abs(shore(p.x,p.z)));
     }
   }
@@ -40,8 +44,11 @@ const mean=errors.reduce((a,b)=>a+b)/errors.length;
 const max=Math.max(...errors);
 console.log('Shoreline in map units',{samples:errors.length,mean,max});
 assert(max<.7);
+console.log('Land between capital plinth and sea in map units',clearance);
+assert(clearance>=6,'Shoreline too close to the capital plinth');
+assert(shore(545,779)<0,'Capital inlet blocked');
 for(const tri of stone)for(const p of tri){
-  if(Math.hypot(p.x-capital.x,p.z-capital.y)<capital.terrainModel.diameter/2)
+  if(fromCapital(p)<radius)
     assert(p.y<=5.1,'Rock vertex protrudes above capital shelf');
 }
 // Check the water planes independently of the preview camera and labels.

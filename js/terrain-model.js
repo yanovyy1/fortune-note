@@ -100,16 +100,6 @@ export async function addTerrainModel({ src, width, x, z, ground, scene, rendere
     right: new THREE.Vector3(x + width / 2, ground + width * 0.1, z),
   };
   if (!legacy) {
-    // The southeast edge of Solatorin's plinth projects beyond the cliff.
-    // Extend its underside into the water without changing the coast mesh.
-    const bottom = shared.uSea.value - width * .02;
-    const support = new THREE.Mesh(
-      new THREE.CylinderGeometry(width * .485, width * .5, ground - bottom, 64, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x504840, roughness: .95 }),
-    );
-    support.position.set(x, (ground + bottom) / 2, z);
-    support.castShadow = support.receiveShadow = true;
-    scene.add(support);
     renderer.shadowMap.needsUpdate = true;
     return landmark;
   }

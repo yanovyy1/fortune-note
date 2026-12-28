@@ -1,4 +1,5 @@
 export {stoneScale} from './inlet.mjs';
+import {fillInlet} from './inlet.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ROOT } from '../map-source.mjs';
@@ -10,9 +11,9 @@ export const locations = JSON.parse(await fs.readFile(path.join(ROOT,'data/locat
   .filter(p => p.region === 'Солаторин');
 export const capital = locations.find(p => p.terrainModel);
 export const x0 = 112, z0 = 144, width = 512, depth = 1024;
-// Keep the original drawn shoreline, including both fingers in the east.
 // The cut between the continents passes only through open water.
 export const shore=await coastline({x0,z0,width,depth,
+  fill:fillInlet,
   exclude:(x,z)=>(z<486 && x>385) || (z<643 && x>454)});
 export function beach(x,z){
   const bay=1-smooth(.68,1.04,spot(x,z,388,778,60,37));

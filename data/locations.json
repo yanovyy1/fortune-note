@@ -3,7 +3,7 @@
     "id": "solatorin",
     "name": "Солаторин",
     "type": "capital",
-    "terrainModel": { "src": "assets/models/Solatorin.glb", "diameter": 36 },
+    "terrainModel": { "src": "assets/models/Solatorin.glb", "diameter": 36, "forceField": true },
     "viewer": {
       "title": "Центральный район",
       "preview": "viewers/solatorin/preview.webp",

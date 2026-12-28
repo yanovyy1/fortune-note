@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { hash, sculpt } from './sculpt.mjs?v=20261226b';
 import { createMapControls } from './map-controls.js?v=20261227q'; // bump ?v= with index.html so phones drop cached files
+import { createForceField } from './force-field.js?v=20261227w';
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
 const LAYER_TYPES = [
@@ -625,17 +626,48 @@ function initScene() {
     renderer.setSize(container.clientWidth, container.clientHeight);
     maxDist = fitDistance() * 1.15;
     measureLabels();
+    hoverDirty = true;
     if (openPopup?.loc.viewer) focusMarker(openPopup);
   });
 
-  renderer.domElement.addEventListener('pointermove', (event) => {
-    if (event.pointerType !== 'mouse') return;
-    renderer.domElement.style.cursor = !event.buttons && pickLandmark(event) ? 'pointer' : '';
-  });
+  const canvas = renderer.domElement;
+  for (const type of ['pointerenter', 'pointermove', 'pointerup']) {
+    canvas.addEventListener(type, (event) => {
+      if (event.pointerType !== 'mouse' || event.buttons) return clearHover();
+      hoverPosition = { clientX: event.clientX, clientY: event.clientY };
+      hoverDirty = true;
+    });
+  }
+  for (const type of ['pointerleave', 'pointerdown', 'pointercancel']) {
+    canvas.addEventListener(type, clearHover);
+  }
+  window.addEventListener('blur', clearHover);
 }
 
 const landmarkRay = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
+const hoverCamera = new THREE.Matrix4();
+let hoverPosition = null;
+let hoverDirty = false;
+let hovered = null;
+
+function clearHover() {
+  hoverPosition = null;
+  hovered = null;
+  renderer.domElement.style.cursor = '';
+}
+
+function updateHover(dt) {
+  // Recheck a stationary cursor when the camera glides or zooms beneath it.
+  if (hoverPosition && (hoverDirty || !hoverCamera.equals(camera.matrixWorld))) {
+    hovered = pickLandmark(hoverPosition);
+    hovered?.field?.aim(landmarkRay.ray);
+    renderer.domElement.style.cursor = hovered ? 'pointer' : '';
+    hoverCamera.copy(camera.matrixWorld);
+    hoverDirty = false;
+  }
+  for (const entry of markers) entry.field?.update(entry === hovered, dt);
+}
 
 function pickLandmark(event) {
   if (lowPoly?.clay.value) return null;
@@ -824,12 +856,16 @@ function renderLocations(locations) {
       // The landmark lives in the terrain scene independently of the marker layer.
       const { src, diameter } = loc.terrainModel;
       const width = diameter * (continents ?? heightmap).worldSize / MAP_CONFIG.width;
-      import('./terrain-model.js?v=20261227q')
+      import('./terrain-model.js?v=20261228a')
         .then(({ addTerrainModel }) => addTerrainModel({
           src, width, x: wx, z: wz, ground: heightAt(wx, wz),
           scene, renderer, sun, chunks, shared, painted, lowPoly, legacy: preview,
         }))
-        .then((landmark) => { entry.landmark = landmark; })
+        .then((landmark) => {
+          entry.landmark = landmark;
+          if (loc.terrainModel.forceField) entry.field = createForceField(scene, camera, landmark.bounds);
+          hoverDirty = true;
+        })
         .catch((err) => console.warn(`Cannot load terrain model for ${loc.name}`, err));
     } else if (loc.model) {
       // The usual badge remains usable while the model loads or if it fails.
@@ -902,7 +938,8 @@ function updateOverlays(dt) {
     }
     const x = (projected.x + 1) / 2 * w;
     // Leave room between the label and the spire.
-    const gap = m.landmark ? size / 2 + LABEL_GAP + LABEL_HEIGHT + 7 : 0;
+    const lift = m.field ? m.field.labelLift * h / dist : 0;
+    const gap = m.landmark ? size / 2 + LABEL_GAP + LABEL_HEIGHT + 7 + lift : 0;
     const y = (1 - projected.y) / 2 * h - gap;
     const width = m.layoutModel ? THREE.MathUtils.clamp(0.43 * h / dist, size * 1.6, 240) : size;
     const { top, bottom } = m.layoutModel
@@ -996,6 +1033,7 @@ let mapFrame;
 
 function openModelWindow(viewer) {
   if (modelWindow.open) return;
+  clearHover();
   // Only the active viewer owns a 3D scene. Removing the frame also drops
   // its model modules, event listeners and animation state.
   const frame = document.createElement('iframe');
@@ -1016,6 +1054,7 @@ function animate(now) {
   lastFrame = now;
   stepTween(now);
   controls.update(dt);
+  updateHover(dt);
   if (preview) updateTiles(dt);
   updateAir(now);
   if (continents) continents.draw(cameraDistance(), openPopup, dt);

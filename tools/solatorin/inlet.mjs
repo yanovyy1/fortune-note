@@ -1,6 +1,14 @@
 import {sstep as smooth} from '../../js/sculpt.mjs';
 import {n,spot} from './coast.mjs';
 
+// Round off the head of the inlet before measuring distances to the sea.
+// The open half of the circle follows the southeast axis of the channel.
+export function fillInlet(x,z){
+  if(x<523||x>544||z<769||z>783)return false;
+  const dx=x-540,dz=z-776.75;
+  return dx+.48*dz<0 && dx*dx+dz*dz>3*3;
+}
+
 // The inlet runs southeast from the capital. Keep the narrow end clear
 // of large skerries without changing the placement of other rock groups.
 export function stoneScale(x,z){

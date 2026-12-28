@@ -95,7 +95,8 @@ export function mesh({shore,beach,stoneScale,n,land,preserveCity,x0,z0,width,dep
     const r=2.6+hash(p.z,p.x)**1.5*4.9;
     const part=n(p.z,p.x,28);
     if(hash(p.x*129,p.z*146)>.048+.085*part)continue;
-    if(groups.some(q=>(q.x-p.x)**2+(q.z-p.z)**2<(r+3)**2))continue;
+    const spacing=r*(stoneScale?.(p.x,p.z)??1)+3;
+    if(groups.some(q=>(q.x-p.x)**2+(q.z-p.z)**2<spacing**2))continue;
     groups.push(p);
     const a=Math.atan2(shore(p.x+2,p.z)-shore(p.x-2,p.z),shore(p.x,p.z-2)-shore(p.x,p.z+2));
     for(let i=0;i<4;i++){

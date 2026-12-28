@@ -13,7 +13,7 @@ export const spot = (x,z,cx,cz,w,d) => Math.hypot((x-cx)/w,(z-cz)/d);
 export const n = (x,z,s) => noise(x/s,z/s)-.5;
 
 
-export async function coastline({x0,z0,width,depth,exclude}){
+export async function coastline({x0,z0,width,depth,exclude,fill}){
   const res = 4, W = width*res, H = depth*res;
   const svg = await fs.readFile(path.join(ROOT,config.src));
   const mask = await sharp(svg,{density:72*res}).extract({
@@ -23,6 +23,7 @@ export async function coastline({x0,z0,width,depth,exclude}){
   for(let i=0;i<mask.length;i++){
     const x = x0+i%W/res, z = z0+Math.floor(i/W)/res;
     if(exclude(x,z)) mask[i]=0;
+    else if(fill?.(x,z)) mask[i]=255;
   }
   // Internal colour paths in the SVG also have antialiased edges.
   // Only pixels connected to open water form the coastline.
