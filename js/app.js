@@ -4,11 +4,11 @@ import { createMapControls } from './map-controls.js?v=20261227q'; // bump ?v= w
 import { createForceField } from './force-field.js?v=20261229h';
 
 // icons: brandbook line set, 24 × 24 grid, 1.5 stroke, square-cut ends
-const LAYER_TYPES = [
-  { key: 'capital', label: 'Столицы', one: 'Столица', icon: 'M3 7l4.5 5L12 5l4.5 7L21 7l-2 12H5z' },
-  { key: 'ruins', label: 'Руины', one: 'Руины', icon: 'M5 21V6l2-2 2 1v16M15 21V9l2-2 2 2v12M3 21h18' },
-  { key: 'city', label: 'Города', one: 'Город', icon: 'M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6' },
-  { key: 'poi', label: 'Точки интереса', one: 'Точка интереса', icon: 'M12 21s-7-6-7-11.5a7 7 0 0 1 14 0C19 15 12 21 12 21zM14.5 9.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0z' },
+const MARKER_TYPES = [
+  { key: 'capital', one: 'Столица', icon: 'M3 7l4.5 5L12 5l4.5 7L21 7l-2 12H5z' },
+  { key: 'ruins', one: 'Руины', icon: 'M5 21V6l2-2 2 1v16M15 21V9l2-2 2 2v12M3 21h18' },
+  { key: 'city', one: 'Город', icon: 'M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6' },
+  { key: 'poi', one: 'Точка интереса', icon: 'M12 21s-7-6-7-11.5a7 7 0 0 1 14 0C19 15 12 21 12 21zM14.5 9.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0z' },
 ];
 
 // which marker keeps its place when two collide
@@ -31,7 +31,8 @@ const TILT_NEAR = 1.0;
 const WATER_COLOR = '#21303f'; // brandbook bg-1
 const FOG_COLOR = '#0f0505'; // brandbook bg-3
 
-const hiddenTypes = new Set();
+const markerSwitch = document.getElementById('toggle-markers');
+let markersVisible = true;
 const markers = []; // { loc, el, world: Vector3 }
 let locationsIndex = [];
 let openPopup = null; // marker entry
@@ -53,7 +54,7 @@ function iconSvg(d, size = 14) {
 }
 
 function typeOf(key) {
-  return LAYER_TYPES.find((t) => t.key === key);
+  return MARKER_TYPES.find((t) => t.key === key);
 }
 
 function markerSize() {
@@ -828,7 +829,7 @@ function renderLocations(locations) {
   locationsIndex = locations;
   const container = document.getElementById('markers');
   locations.forEach((loc) => {
-    const type = LAYER_TYPES.find((t) => t.key === loc.type);
+    const type = typeOf(loc.type);
     const el = document.createElement('div');
     el.className = 'marker';
     el.innerHTML = markerHtml(loc, type && type.icon);
@@ -931,9 +932,8 @@ function updateOverlays(dt) {
   markers.forEach((m) => {
     projected.copy(m.landmark?.peak || m.world).project(camera);
     // hidden markers stay in the DOM and fade out in place
-    const hidden = hiddenTypes.has(m.loc.type);
     // A visible terrain model can still anchor its card with its icon layer off.
-    if ((hidden && !(m === openPopup && m.landmark)) || projected.z >= 1) {
+    if ((!markersVisible && !(m === openPopup && m.landmark)) || projected.z >= 1) {
       m.box = null;
       stepFades(m, false, false, dt);
       return;
@@ -948,7 +948,7 @@ function updateOverlays(dt) {
       ? m.layoutModel(width, tilt)
       : { top: size / 2, bottom: size / 2 };
     m.box = { l: x - width / 2, r: x + width / 2, t: y - top, b: y + bottom };
-    if (hidden) stepFades(m, false, false, dt);
+    if (!markersVisible) stepFades(m, false, false, dt);
     else shown.push({ m, x, z: projected.z });
   });
 
@@ -983,7 +983,7 @@ function updateOverlays(dt) {
 
   if (openPopup) {
     const popup = document.getElementById('loc-popup');
-    if (hiddenTypes.has(openPopup.loc.type) && !openPopup.landmark) {
+    if (!markersVisible && !openPopup.landmark) {
       closePopup();
       return;
     }
@@ -1067,24 +1067,9 @@ function animate(now) {
 
 // ---------- UI ----------
 
-function buildLayerRows() {
-  const rows = document.getElementById('layer-rows');
-  LAYER_TYPES.forEach((t) => {
-    const row = document.createElement('div');
-    row.className = 'layer-row active';
-    row.dataset.key = t.key;
-    row.innerHTML = `
-      <div class="swatch">${iconSvg(t.icon, 18)}</div>
-      <span class="label">${t.label}</span>
-      <span class="switch" aria-hidden="true"></span>
-    `;
-    row.addEventListener('click', () => {
-      const active = row.classList.toggle('active');
-      if (active) hiddenTypes.delete(t.key);
-      else hiddenTypes.add(t.key);
-    });
-    rows.appendChild(row);
-  });
+function setMarkersVisible(visible) {
+  markersVisible = visible;
+  markerSwitch.setAttribute('aria-checked', String(visible));
 }
 
 function setPanel(panel) {
@@ -1112,11 +1097,7 @@ function initSearch() {
       item.className = 'search-result-item';
       item.innerHTML = `${loc.name}<span class="type">${typeLabel}</span>`;
       item.addEventListener('click', () => {
-        if (hiddenTypes.has(loc.type)) {
-          hiddenTypes.delete(loc.type);
-          const row = document.querySelector(`.layer-row[data-key="${loc.type}"]`);
-          if (row) row.classList.add('active');
-        }
+        setMarkersVisible(true);
         const entry = markers.find((m) => m.loc.id === loc.id);
         results.innerHTML = '';
         input.value = '';
@@ -1135,6 +1116,9 @@ function initSearch() {
 }
 
 function initControls() {
+  markerSwitch.querySelector('.swatch').innerHTML = iconSvg(typeOf('poi').icon, 18);
+  markerSwitch.addEventListener('click', () => setMarkersVisible(!markersVisible));
+
   const zoomBy = (factor) => flyTo(controls.view.target.x, controls.view.target.z, cameraDistance() * factor, 300);
   document.getElementById('zoom-in').addEventListener('click', () => zoomBy(0.6));
   document.getElementById('zoom-out').addEventListener('click', () => zoomBy(1 / 0.6));
@@ -1206,7 +1190,6 @@ async function initTerrainPreview() {
 }
 
 async function main() {
-  buildLayerRows();
   initControls();
   initSearch();
   const locations = fetch('data/locations.json', { cache: 'no-cache' })
@@ -1222,7 +1205,7 @@ async function main() {
       await initTerrainPreview();
       buildPreviewClouds(heightmap.worldSize);
     } else {
-      const { loadContinents } = await import('./continents.js?v=20261229g');
+      const { loadContinents } = await import('./continents.js?v=20261229i');
       continents = await loadContinents(scene, renderer, camera, clouds);
     }
     renderLocations(await locations);

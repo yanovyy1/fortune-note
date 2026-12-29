@@ -8,7 +8,7 @@
 
 <!-- ?v= busts browser caches (Safari on iOS holds files long); bump it on every deploy -->
 <link rel="preload" href="assets/fonts/DepartureMono-Regular.woff2?v=8" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="css/style.css?v=20261227s">
+<link rel="stylesheet" href="css/style.css?v=20261229i">
 </head>
 <body>
 
@@ -74,7 +74,11 @@
 
 <div class="layers-panel" id="layers-panel">
   <div class="title">Слои</div>
-  <div class="rows" id="layer-rows"></div>
+  <button type="button" class="layer-row" id="toggle-markers" role="switch" aria-checked="true">
+    <span class="swatch"></span>
+    <span class="label">Маркеры</span>
+    <span class="switch" aria-hidden="true"></span>
+  </button>
 </div>
 
 <div id="terrain-preview" class="hud" role="group" aria-label="Сравнить рельеф" hidden>
@@ -105,6 +109,6 @@
 }
 </script>
 <script src="js/map-config.js?v=20261227c"></script>
-<script type="module" src="js/app.js?v=20261229h"></script>
+<script type="module" src="js/app.js?v=20261229i"></script>
 </body>
 </html>

@@ -46,9 +46,10 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
       ${clouds?.fragment ?? ''}
 
       // Signed diameter on a perspective camera is linear in inverse distance.
-      float defocus(vec2 uv) {
+      vec2 defocus(vec2 uv) {
         float invDist = mix(1. / clip.x, 1. / clip.y, texture2D(depth, uv).r);
         float blur = 1. - focus * invDist;
+        float mask = 1.;
         // Keep the entire landmark sharp wherever it projects. Work in
         // view space scaled by inverse depth so distant scenery behind it
         // still blurs. The same test rejects sharp samples in the blur disk.
@@ -56,19 +57,22 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
         float dz = -1. - sharpSphere.z * invDist;
         if (abs(dz) < 2. * r) {
           vec2 delta = (uv * 2. - 1.) * viewSlope - sharpSphere.xy * invDist;
-          blur *= smoothstep(r * r, 4. * r * r, dot(delta, delta) + dz * dz);
+          mask = smoothstep(r * r, 4. * r * r, dot(delta, delta) + dz * dz);
         }
-        return blur;
+        return vec2(blur * mask, mask);
       }
       vec4 photograph() {
         vec4 color = texture2D(image, vUv);
-        // Keep the middle 56% clear. Fade in the full depth-dependent
-        // blur only towards the top and bottom, even on steep terrain.
-        float edge = smoothstep(.28, .47, abs(vUv.y - .5));
-        if (aperture == 0. || edge == 0.) return color;
-        float center = defocus(vUv);
-        float radius = edge * min(9., aperture * (abs(center) - .055));
+        vec2 edge = smoothstep(.28, .47, abs(vUv - .5));
+        if (aperture == 0. || max(edge.x, edge.y) == 0.) return color;
+        vec2 center = defocus(vUv);
+        // A horizontal row can lie entirely in focus. Match the near-view
+        // blur at the sides without adding the two radii in the corners.
+        float side = edge.x * min(9., aperture * .36) * center.y;
+        float vertical = edge.y * min(9., aperture * (abs(center.x) - .055));
+        float radius = max(side, vertical);
         if (radius < .45) return color;
+        float sideWeight = side / radius;
 
         // A golden-angle disk. Reject sharp silhouettes when gathering
         // background light so towers and mountain crests don't grow halos.
@@ -79,8 +83,10 @@ export function createDepthOfField(renderer, camera, fog = null, clouds = null) 
         for (int i = 0; i < 16; ++i) {
           float r = sqrt((float(i) + .5) / 16.);
           vec2 uv = vUv + pixel * dir * (r * radius);
-          float sameSide = sign(center) * defocus(uv);
-          float w = smoothstep(.025, abs(center) * .85, sameSide) * (1. - .45 * r * r);
+          vec2 tap = defocus(uv);
+          float sameSide = sign(center.x) * tap.x;
+          float depthWeight = smoothstep(.025, max(.055, abs(center.x)) * .85, sameSide);
+          float w = mix(depthWeight, tap.y, sideWeight) * (1. - .45 * r * r);
           color += w * texture2D(image, uv);
           weight += w;
           dir = mat2(-.737369, .67549, -.67549, -.737369) * dir;

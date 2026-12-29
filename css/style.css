@@ -335,6 +335,11 @@ html, body {
 }
 .layer-row {
   display: flex;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
   align-items: center;
   gap: var(--s-3);
   padding: var(--s-2) var(--s-4);
@@ -352,9 +357,9 @@ html, body {
   flex-shrink: 0;
   color: var(--ink-faint);
 }
-.layer-row.active .swatch { color: var(--accent); background: var(--accent-soft); }
+.layer-row[aria-checked="true"] .swatch { color: var(--accent); background: var(--accent-soft); }
 .layer-row span.label { font-size: var(--fs--1); color: var(--ink-soft); flex-grow: 1; }
-.layer-row.active span.label { color: var(--ink); }
+.layer-row[aria-checked="true"] span.label { color: var(--ink); }
 
 /* toggle */
 .switch {
@@ -378,8 +383,8 @@ html, body {
   background: var(--ink-faint);
   transition: transform 0.15s ease, background 0.15s ease;
 }
-.layer-row.active .switch { background: var(--accent-soft); border-color: var(--accent); }
-.layer-row.active .switch::after { transform: translateX(16px); background: var(--accent); }
+.layer-row[aria-checked="true"] .switch { background: var(--accent-soft); border-color: var(--accent); }
+.layer-row[aria-checked="true"] .switch::after { transform: translateX(16px); background: var(--accent); }
 
 /* zoom controls */
 .zoom-controls {

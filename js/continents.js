@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { createDepthOfField } from './depth-of-field.js?v=20261229g';
+import { createDepthOfField } from './depth-of-field.js?v=20261229i';
 import { createOuterFog } from './outer-fog.js?v=20261227m';
 import { ocean } from './ocean.js?v=20261227m';
 
