@@ -3,12 +3,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { createDepthOfField } from './depth-of-field.js?v=20261229i';
 import { createOuterFog } from './outer-fog.js?v=20261227m';
-import { ocean } from './ocean.js?v=20261227m';
+import { ocean } from './ocean.js?v=20261231a';
 
 // Match the painted atlas in the pigment layer, before AO, metal and light.
 // Soft colour ranges keep the brushwork and transitions in each GLB intact.
-function gradeClay(shader) {
-  shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `
+function gradeClay(shader, darkGrade) {
+  shader.uniforms.darkGrade = darkGrade;
+  shader.fragmentShader = 'uniform bool darkGrade;\n' + shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `
     #include <map_fragment>
     vec3 paint = sqrt(max(diffuseColor.rgb, vec3(0.)));
     float warmth = (paint.r - paint.g) / (paint.g + .04);
@@ -26,6 +27,22 @@ function gradeClay(shader) {
     #endif
     tint = mix(tint, vec3(.87, .96, 1.06), snow);
     diffuseColor.rgb *= tint;
+
+    if (darkGrade) {
+      // Linear RGB multipliers relative to the painted luminance. Keep the
+      // fine changes in value and a little of the original pigment in each band.
+      float value = luminance(diffuseColor.rgb);
+      // Fortune Note slate (#21303f) through to pale mint (#d3eeed).
+      vec3 slate = mix(vec3(.24, .45, .70), vec3(.56, .78, .96), smoothstep(.08, .42, value));
+      vec3 patina = vec3(.12, .46, .54);
+      vec3 clay = mix(vec3(.36, .34, .35), vec3(.48, .32, .29), smoothstep(.12, .32, warmth));
+      vec3 pigment = mix(slate, clay, ochre);
+      pigment = mix(pigment, patina, grass * (1. - smoothstep(.30, .54, value)));
+      // Pale beach sand can share the hue of dry grass.
+      pigment = mix(pigment, vec3(.55, .54, .52), ochre * smoothstep(.41, .70, value));
+      pigment = mix(pigment, vec3(.65, .95, 1.08), snow);
+      diffuseColor.rgb = mix(diffuseColor.rgb, value * pigment, .90);
+    }
   `);
 }
 
@@ -39,6 +56,7 @@ export async function loadContinents(scene, renderer, camera, clouds) {
   }
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const images = new THREE.ImageLoader();
+  const darkGrade = { value: true };
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const parts = await Promise.all(continents.map(async ({id, glb, jpg, bounds}) => {
     const [{ scene: model }, coast] = await Promise.all([
@@ -52,7 +70,7 @@ export async function loadContinents(scene, renderer, camera, clouds) {
       child.material.map.anisotropy = anisotropy;
       child.material.normalMap.anisotropy = anisotropy;
       if (child.material.name === 'Arklav') child.material.defines.ARKLAV = 1;
-      if (child.material.name !== 'Iisai') child.material.onBeforeCompile = gradeClay;
+      if (child.material.name !== 'Iisai') child.material.onBeforeCompile = shader => gradeClay(shader, darkGrade);
       child.material.side = child.material.shadowSide = THREE.DoubleSide;
     });
     model.updateMatrixWorld(true);
@@ -99,5 +117,10 @@ export async function loadContinents(scene, renderer, camera, clouds) {
     }
     render(scene, distance, selection, dt, landmarkFocus);
   }
-  return { worldSize, heightAt, draw, landmarkFocus };
+  function setDarkGrade(enabled) {
+    darkGrade.value = enabled;
+    water.setDarkGrade(enabled);
+  }
+  setDarkGrade(true);
+  return { worldSize, heightAt, draw, landmarkFocus, setDarkGrade };
 }

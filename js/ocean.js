@@ -43,8 +43,17 @@ export function ocean({worldSize,sea,parts,scene,renderer,camera}) {
     shelf[i]=Math.round(255*Math.exp(-d/87));
   }
   plane.setAttribute('shelf',new T.BufferAttribute(shelf,1,true));
-  return createResin({
+  const resin=createResin({
     renderer,scene,camera,root,scale,plane,sea,map:true,shore:{bed,tex,width},
     resolution:Math.min(renderer.capabilities.maxTextureSize,mobile?1920:2560),
   });
+  function setDarkGrade(enabled) {
+    // Keep submerged sand and pebbles in the same palette as the dry shore.
+    bed.traverse(child=>{
+      if(child.isMesh) child.material.color.setHex(enabled?0xb5c1f0:0xffffff);
+    });
+    // Rebuild both the seabed and the reflected coast on the next capture.
+    renderer.shadowMap.needsUpdate=true;
+  }
+  return {...resin,setDarkGrade};
 }

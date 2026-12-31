@@ -1205,8 +1205,15 @@ async function main() {
       await initTerrainPreview();
       buildPreviewClouds(heightmap.worldSize);
     } else {
-      const { loadContinents } = await import('./continents.js?v=20261229i');
+      const { loadContinents } = await import('./continents.js?v=20261231a');
       continents = await loadContinents(scene, renderer, camera, clouds);
+      const grade = document.getElementById('toggle-grade');
+      grade.hidden = false;
+      grade.addEventListener('click', () => {
+        const enabled = grade.getAttribute('aria-checked') !== 'true';
+        continents.setDarkGrade(enabled);
+        grade.setAttribute('aria-checked', String(enabled));
+      });
     }
     renderLocations(await locations);
     requestAnimationFrame(now => {
